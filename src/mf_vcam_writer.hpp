@@ -1,5 +1,6 @@
 #pragma once
 #include <windows.h>
+#include <sddl.h>
 #include <iostream>
 #include <cstdint>
 #include "mf_shared_mem.hpp"
@@ -21,9 +22,22 @@ public:
         // Pre-allocate 4K-capable shared memory so dynamic 720p/1080p/4K switches require zero handle reallocation
         size_t totalMem = sizeof(MFVirtualCamHeader) + kMaxFrameSize;
 
-        m_hMutex = CreateMutexA(nullptr, FALSE, MF_VCAM_MUTEX_NAME);
-        m_hEvent = CreateEventA(nullptr, FALSE, FALSE, MF_VCAM_EVENT_NAME);
-        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, nullptr, PAGE_READWRITE, 0, (DWORD)totalMem, MF_VCAM_MEM_NAME);
+        // Разрешаем чтение и синхронизацию для Windows FrameServer (LocalService) и UWP-приложений (AppContainer)
+        SECURITY_ATTRIBUTES sa{};
+        sa.nLength = sizeof(sa);
+        PSECURITY_DESCRIPTOR pSd = nullptr;
+        SECURITY_ATTRIBUTES* pSa = nullptr;
+        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;LS)(A;;GR;;;WD)(A;;GR;;;AC)",
+                SDDL_REVISION_1, &pSd, nullptr)) {
+            sa.lpSecurityDescriptor = pSd;
+            pSa = &sa;
+        }
+
+        m_hMutex = CreateMutexA(pSa, FALSE, MF_VCAM_MUTEX_NAME);
+        m_hEvent = CreateEventA(pSa, FALSE, FALSE, MF_VCAM_EVENT_NAME);
+        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE, 0, (DWORD)totalMem, MF_VCAM_MEM_NAME);
+        if (pSd) LocalFree(pSd);
 
         if (!m_hMap) {
             std::cerr << "[MF WRITER] Ошибка создания памяти: " << GetLastError() << "\n";
@@ -43,7 +57,7 @@ public:
         hdr->frameIndex = 0;
         hdr->activeReaders = 0;
         hdr->seq = 0;
-        hdr->writerTick = GetTickCount64();
+        hdr->writerTick = 0;
         hdr->wantWidth = m_width;
         hdr->wantHeight = m_height;
 
@@ -82,7 +96,9 @@ public:
         hdr->frameSize = (uint32_t)newFrameSize;
         hdr->wantWidth = width;
         hdr->wantHeight = height;
-        hdr->writerTick = GetTickCount64();
+        if (hdr->writerTick != 0 && hdr->frameIndex > 0) {
+            hdr->writerTick = GetTickCount64();
+        }
 
         memset(dst, 0x10, (size_t)width * height);
         memset(dst + ((size_t)width * height), 0x80, (size_t)width * height / 2);
@@ -97,6 +113,13 @@ public:
         if (!m_pBuffer) return 0;
         const auto* hdr = reinterpret_cast<const MFVirtualCamHeader*>(m_pBuffer);
         return hdr->activeReaders;
+    }
+
+    void clearLiveState() {
+        if (!m_pBuffer) return;
+        MFVirtualCamHeader* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pBuffer);
+        hdr->writerTick = 0;
+        MemoryBarrier();
     }
 
     void setFps(int fps) {

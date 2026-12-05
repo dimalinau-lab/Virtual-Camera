@@ -61,6 +61,7 @@ struct AppConfig {
     bool show_hud_stats = false;
     bool auto_check_updates = true;
     int64_t last_update_check_ts = 0;
+    bool allow_legacy_tcp = true;
 
     // Troll FX (Сессионные и постоянные эффекты)
     bool troll_fps_5 = false;
@@ -379,6 +380,7 @@ public:
         m_config.show_console = extractBool(json, "show_console", m_config.show_console);
         m_config.show_hud_stats = extractBool(json, "show_hud_stats", m_config.show_hud_stats);
         m_config.auto_check_updates = extractBool(json, "auto_check_updates", m_config.auto_check_updates);
+        m_config.allow_legacy_tcp = extractBool(json, "allow_legacy_tcp", m_config.allow_legacy_tcp);
         if (hasKey(json, "last_update_check_ts")) {
             std::regex re("\"last_update_check_ts\"\\s*:\\s*([0-9]+)");
             std::smatch match;
@@ -417,6 +419,7 @@ public:
                     m_config.paired_devices.push_back(dev);
                 }
             }
+            deduplicatePairedDevicesLocked();
         }
 
         applyConfigToSystem();
@@ -472,6 +475,7 @@ public:
         }
         if (hasKey(json, "show_hud_stats")) m_config.show_hud_stats = extractBool(json, "show_hud_stats", m_config.show_hud_stats);
         if (hasKey(json, "auto_check_updates")) m_config.auto_check_updates = extractBool(json, "auto_check_updates", m_config.auto_check_updates);
+        if (hasKey(json, "allow_legacy_tcp")) m_config.allow_legacy_tcp = extractBool(json, "allow_legacy_tcp", m_config.allow_legacy_tcp);
         if (hasKey(json, "last_update_check_ts")) {
             std::regex re("\"last_update_check_ts\"\\s*:\\s*([0-9]+)");
             std::smatch match;
@@ -504,6 +508,12 @@ public:
     void setAutoCheckUpdates(bool enabled) {
         std::lock_guard<std::mutex> lock(m_mutex);
         m_config.auto_check_updates = enabled;
+        saveInternal();
+    }
+
+    void setAllowLegacyTcp(bool allow) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.allow_legacy_tcp = allow;
         saveInternal();
     }
 
@@ -628,9 +638,19 @@ public:
 
     void addPairedDevice(const std::string& name, const std::string& ip, const std::string& token) {
         std::lock_guard<std::mutex> lock(m_mutex);
+        auto isGenericName = [](const PairedDeviceInfo& d) {
+            return d.name.empty() || d.name == d.ip || d.name == "Connected Phone";
+        };
+        const bool hasSpecificName = !name.empty() && name != ip && name != "Connected Phone";
         bool found = false;
         for (auto& dev : m_config.paired_devices) {
-            if (dev.ip == ip || (!token.empty() && dev.token == token)) {
+            const bool sameIp = !ip.empty() && dev.ip == ip;
+            const bool sameTok = !token.empty() && dev.token == token;
+            const bool sameName = hasSpecificName && !isGenericName(dev) && dev.name == name;
+            if (sameIp || sameTok || sameName) {
+                if (!ip.empty() && !dev.ip.empty() && dev.ip != ip) {
+                    m_runtimeTokens.erase(dev.ip);
+                }
                 if (!name.empty()) dev.name = name;
                 if (!ip.empty()) dev.ip = ip;
                 if (!token.empty()) dev.token = token;
@@ -641,6 +661,7 @@ public:
         if (!found) {
             m_config.paired_devices.push_back({ name, ip, token });
         }
+        deduplicatePairedDevicesLocked();
         if (!token.empty() && !ip.empty()) {
             m_runtimeTokens[ip] = token;
         }
@@ -665,6 +686,35 @@ public:
     }
 
 private:
+    void deduplicatePairedDevicesLocked() {
+        std::vector<PairedDeviceInfo> deduped;
+        deduped.reserve(m_config.paired_devices.size());
+        // Идём с конца, чтобы сохранить самую свежую запись при смене DHCP-IP для одного имени телефона
+        for (auto it = m_config.paired_devices.rbegin(); it != m_config.paired_devices.rend(); ++it) {
+            const auto& cand = *it;
+            if (cand.ip.empty()) continue;
+            const bool candSpecificName = !cand.name.empty() && cand.name != cand.ip && cand.name != "Connected Phone";
+            bool dup = false;
+            for (const auto& kept : deduped) {
+                if (kept.ip == cand.ip || (!cand.token.empty() && kept.token == cand.token)) {
+                    dup = true;
+                    break;
+                }
+                const bool keptSpecificName = !kept.name.empty() && kept.name != kept.ip && kept.name != "Connected Phone";
+                if (candSpecificName && keptSpecificName && kept.name == cand.name) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) {
+                deduped.push_back(cand);
+            } else if (!cand.ip.empty()) {
+                m_runtimeTokens.erase(cand.ip);
+            }
+        }
+        std::reverse(deduped.begin(), deduped.end());
+        m_config.paired_devices = std::move(deduped);
+    }
     static std::string serializeConfig(const AppConfig& c) {
         std::ostringstream ss;
         ss << "{\n"
@@ -702,6 +752,7 @@ private:
            << "  \"show_console\": " << (c.show_console ? "true" : "false") << ",\n"
            << "  \"show_hud_stats\": " << (c.show_hud_stats ? "true" : "false") << ",\n"
            << "  \"auto_check_updates\": " << (c.auto_check_updates ? "true" : "false") << ",\n"
+           << "  \"allow_legacy_tcp\": " << (c.allow_legacy_tcp ? "true" : "false") << ",\n"
            << "  \"last_update_check_ts\": " << c.last_update_check_ts << ",\n"
            << "  \"troll_fps_5\": " << (c.troll_fps_5 ? "true" : "false") << ",\n"
            << "  \"troll_pixelate\": " << c.troll_pixelate << ",\n"

@@ -9,7 +9,7 @@
   <a href="#virtualcamnative---посібник-українською">Українська</a>
 </p>
 
-[![Version](https://img.shields.io/badge/version-3.1.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera/releases)
+[![Version](https://img.shields.io/badge/version-3.2.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera/releases)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square&logo=cplusplus)](https://isocpp.org/)
 [![DirectShow](https://img.shields.io/badge/Driver-DirectShow%20%2F%20MF-orange.svg?style=flat-square)](https://docs.microsoft.com/en-us/windows/win32/directshow/directshow)
 [![FFmpeg](https://img.shields.io/badge/Decoder-FFmpeg%20HEVC-green.svg?style=flat-square&logo=ffmpeg)](https://ffmpeg.org/)
@@ -33,11 +33,11 @@
 | :--- | :--- | :--- |
 | **Video Resolutions** | 4K UHD (3840x2160), 1080p FHD (1920x1080), 720p HD (1280x720) | Dynamic DirectShow pin list (`3840x2160`, `1920x1080`, `1280x720`, `960x540`, `640x360` 16:9 @ 30 FPS) synced to selected ceiling |
 | **Pixel Formats** | `I420`, `NV12`, `RGB24` | Direct SSE2 `NV12 -> I420` conversion and SSE2 2x2 downscaling with zero OpenMP runtime dependency in driver |
-| **Frame Rates** | 60 FPS, 30 FPS | Native 60 FPS capture (720p/1080p) + D3D11 motion-compensated 30->60 FPS frame synthesis |
+| **Frame Rates** | 60 FPS, 30 FPS | Native 60 FPS capture (720p/1080p) with automatic 60 FPS restoration across lens switches; D3D11 `FG:60` synthesis below 4K on 60-FPS sensors |
 | **Glass-to-Glass Latency** | ~10–15 ms (USB 3.0), < 30 ms (Wi-Fi 5 GHz) | Zero-copy `D3D11` GPU pipeline, Windows Shared Memory MMF, and unbuffered TCP |
 | **Video Codec** | HEVC / H.265 | Android `MediaCodec` hardware encoder + PC `D3D11VA` / `NVDEC` / FFmpeg |
 | **Audio Stream** | 48 kHz, 16-bit PCM | Dedicated TCP stream (`:8555`) + WASAPI Dual-Mic Mix & output routing |
-| **Virtual Drivers** | DirectShow & Media Foundation COM | `VirtualCam.dll` (`"Native High-Speed Cam"` & `"VirtualCam Native Microphone"`) |
+| **Virtual Drivers** | DirectShow, Media Foundation COM & Win11 FrameServer | `VirtualCam.dll` (`"Native High-Speed Cam"`, `"VirtualCam Native Microphone"`) + `win11_vcam.hpp` Win11 support |
 | **Network Ports** | `8000` (Web UI/API), `8080` (Phone API), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery) | Automatic ADB port forwarding over USB |
 | **OS Compatibility** | Windows 10 (1903+) / Windows 11 (x64) | Companion app requires Android 8.0+ (API 26–35) |
 
@@ -49,10 +49,10 @@
 - **Zero-Copy D3D11 GPU Pipeline**: Decodes H.265 streams via `D3D11VA` / `NVDEC` directly into GPU textures, applies Studio Optics and orientation/aspect-ratio transforms on GPU, and writes `NV12` frames to Windows Shared Memory.
 - **Browser-Optimized DirectShow `I420` & SSE2 Scaling**: `VirtualCam.dll` exposes `I420` alongside `NV12` and `RGB24`, converting `NV12 -> I420` and downscaling 2:1 via SSE2 intrinsics without OpenMP overhead, reducing `VideoCaptureService` CPU load in Chrome, Edge, and Brave.
 - **Dynamic Resolution Ceiling Sync**: Automatically filters exposed DirectShow resolutions (`3840x2160` down to `640x360`) to match the active stream ceiling (720p / 1080p / 4K) so WebRTC browsers negotiate full HD or 4K cleanly.
-- **Smooth 60 FPS Motion Synthesis**: Native 60 FPS hardware capture plus D3D11 GPU motion-compensated frame synthesis (`30 -> 60 FPS` below 4K).
+- **Smooth 60 FPS & Smart Lens Switching**: Native 60 FPS hardware capture with automatic `60 -> 30 -> 60 FPS` restoration across Selfie/0.5x/Main switches; D3D11 `FG:60` motion synthesis is disabled automatically on 30-FPS sensors so HUD telemetry shows true camera FPS.
 - **Anti-Bufferbloat Socket Guard**: Non-blocking socket queue inspection via `ioctlsocket(FIONREAD)` drops stale buffered frames to prevent progressive latency buildup.
 - **Sensor-Aware Orientation, Aspect & Freeze**: Seamless rotation (`0°`, `90°`, `180°`, `270°`), aspect switching (`9:16`, `4:3`, `16:9` with smooth 180 ms transition), mirroring, 180° flip, and instant Freeze Frame.
-- **Rename-Swap Hot Driver Update**: Replaces `VirtualCam.dll` atomically via `VirtualCam.dll.pending` rename-swap even while Chrome, Discord, or OBS hold locks on the previous DLL, displaying an in-app changelog and single-restart reminder.
+- **Rename-Swap Hot Driver Update & SHA-256 Verification**: Replaces `VirtualCam.dll` atomically via `VirtualCam.dll.pending` rename-swap even while Chrome, Discord, or OBS hold locks on the previous DLL, with SHA-256 integrity checks (`SHA256SUMS.txt` / GitHub `digest`) for PC and Android APK updates.
 
 ### Studio Optics & 3D LUT Color Engine
 - **Direct3D 11 GPU Grading**: Executes color matrices and 3D LUT film profiles in pixel shaders with negligible CPU impact.
@@ -88,7 +88,7 @@ Real-time audio/video effects processed inline inside the D3D11 and Audio DSP pi
   - **Motion Glass (`index2.html`, default)**: Modern Bento Dark Glass layout with spring physics, crisp `1px` borders, and quick action dock.
   - **Classic Aqua (`index3.html`)**: Mac OS X Aqua pinstripes, brushed aluminum surfaces, and gel buttons.
 - **Trilingual Localization**: English (`EN`), Russian (`RU`), and Ukrainian (`UK`).
-- **Persistent Device Memory & Phone Wake**: Recognizes paired phones across DHCP IP changes via persistent `client_id` / `auth_token` + device name without re-prompting. Supports waking/bringing the PC client forward from the phone via `/api/wake`.
+- **Persistent Device Memory, DHCP Dedup & Strict Wi-Fi Security**: Recognizes paired phones across DHCP IP changes while deduplicating stale IPs by device name, supports optional `MCAUTH` token handshake enforcement on TCP video/audio ports (`allow_legacy_tcp`, Android `STRICT / OPEN` chip, `POST`-only mutating HTTP endpoints), and supports waking the PC window via `/api/wake`.
 - **System Tray & Background Operation**: Configurable `close_to_tray`, `start_with_windows`, hidden diagnostic console (`SW_HIDE`), and toggleable HUD Telemetry Overlay (`FPS`, bitrate, resolution, battery temp).
 - **Window-Scoped Keyboard Shortcuts** *(active when the VirtualCam window is focused so browser shortcuts like `Ctrl+Shift+T` are never hijacked globally)*:
   - <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>1</kbd> / <kbd>2</kbd> : Switch Multi-Cam Channel 1 / 2
@@ -178,14 +178,14 @@ Real-time audio/video effects processed inline inside the D3D11 and Audio DSP pi
 ## Quick Start
 
 ### Installation Options
-- **Recommended (One-Click Installer):** Download and run **`VirtualCam_Setup_v3.1.0.exe`** from [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). The installer places binaries into structured `adb/`, `ffmpeg/`, and `web/` folders and registers `VirtualCam.dll`.
+- **Recommended (One-Click Installer):** Download and run **`VirtualCam_Setup_v3.2.0.exe`** from [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). The installer places binaries into structured `adb/`, `ffmpeg/`, and `web/` folders and registers `VirtualCam.dll`.
 - **Fast In-App Auto-Update (Hot-Swap + Rename-Swap):** Existing installations download **`VirtualCam_Update.zip`** from GitHub Releases and swap binaries seamlessly, including locked driver replacement via `VirtualCam.dll.pending`.
-- **Android Companion App:** Download and install **`VirtualCam-v3.1.0.apk`** on your smartphone.
+- **Android Companion App:** Download and install **`VirtualCam-v3.2.0.apk`** on your smartphone.
 - **Manual / Portable:** Unpack `VirtualCam_Update.zip` and run `regsvr32.exe /s VirtualCam.dll` as Administrator.
 
 ### Prerequisites
 - **Operating System:** Windows 10 (1903+) or Windows 11 (64-bit).
-- **Companion App:** VirtualCam Companion (`VirtualCam-v3.1.0.apk`) on Android 8.0+.
+- **Companion App:** VirtualCam Companion (`VirtualCam-v3.2.0.apk`) on Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (bundled with installer).
 
 ### USB Connection (Lowest Latency & Maximum Stability)
@@ -318,11 +318,11 @@ This project is licensed under the **MIT License**. See [`LICENSE`](LICENSE) for
 | :--- | :--- | :--- |
 | **Разрешения видео** | 4K UHD (3840x2160), 1080p FHD (1920x1080), 720p HD (1280x720) | Динамический список разрешений DirectShow (`3840x2160`, `1920x1080`, `1280x720`, `960x540`, `640x360` 16:9 @ 30 FPS) под выбранный потолок |
 | **Форматы пикселей** | `I420`, `NV12`, `RGB24` | Прямая SSE2-конвертация `NV12 -> I420` и SSE2 2x2 даунскейл без зависимости от OpenMP в драйвере |
-| **Частота кадров** | 60 FPS, 30 FPS | Нативный захват 60 FPS (720p/1080p) и синтез 30->60 FPS на GPU D3D11 |
+| **Частота кадров** | 60 FPS, 30 FPS | Нативный захват 60 FPS (720p/1080p) с автовосстановлением 60 FPS между линзами и синтез `FG:60` только на 60-FPS сенсорах |
 | **Задержка (Glass-to-Glass)** | ~10–15 мс (USB 3.0), < 30 мс (Wi-Fi 5 ГГц) | Конвейер `D3D11` zero-copy, разделяемая память Windows MMF и небуферизованный TCP |
 | **Видеокодек** | HEVC / H.265 | Аппаратный энкодер `MediaCodec` (Android) + `D3D11VA` / `NVDEC` / FFmpeg (ПК) |
 | **Аудиопоток** | 48 кГц, 16 бит PCM | Выделенный TCP-поток (`:8555`) + WASAPI Dual-Mic Mix и выбор вывода |
-| **Виртуальные драйверы** | DirectShow & Media Foundation COM | `VirtualCam.dll` (`"Native High-Speed Cam"` и `"VirtualCam Native Microphone"`) |
+| **Виртуальные драйверы** | DirectShow, Media Foundation COM и Win11 FrameServer | `VirtualCam.dll` (`"Native High-Speed Cam"`, `"VirtualCam Native Microphone"`) + поддержка Win11 (`win11_vcam.hpp`) |
 | **Сетевые порты** | `8000` (Web UI/API), `8080` (Phone API), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery) | Автоматический проброс портов через ADB при подключении по USB |
 | **Совместимость с ОС** | Windows 10 (1903+) / Windows 11 (x64) | Android-приложение требует Android 8.0+ (API 26–35) |
 
@@ -334,10 +334,10 @@ This project is licensed under the **MIT License**. See [`LICENSE`](LICENSE) for
 - **Zero-Copy GPU-конвейер D3D11**: Декодирование H.265 через `D3D11VA` / `NVDEC` напрямую в текстуры GPU, выполнение цветокоррекции и трансформаций на видеокарте и запись `NV12` в разделяемую память Windows Shared Memory.
 - **Оптимизация браузеров (I420 + SSE2)**: `VirtualCam.dll` отдаёт поток `I420` с SSE2-конвертацией `NV12 -> I420` и SSE2 2x2 даунскейлом без OpenMP, снижая нагрузку `VideoCaptureService` в Chrome, Edge и Brave.
 - **Динамический потолок разрешений**: Список пинов DirectShow (`3840x2160` .. `640x360`) автоматически подстраивается под выбранное разрешение (720p / 1080p / 4K), чтобы браузеры корректно открывали Full HD и 4K.
-- **Плавные 60 FPS**: Нативная частота 60 FPS и компенсация движения D3D11 для синтеза промежуточных кадров (`30 -> 60 FPS` ниже 4K).
+- **Честные 60 FPS и автовосстановление**: Нативный захват 60 FPS с автоматическим восстановлением `60 -> 30 -> 60 FPS` при возврате с фронтальной/0.5x/Macro камеры на основную; синтез `FG:60` отключается на 30-FPS сенсорах, а в HUD отображается реальный FPS с телефона.
 - **Защита от накопления задержки (Anti-Bufferbloat)**: Неблокующая проверка очереди сокета через `ioctlsocket(FIONREAD)` отбрасывает устаревшие кадры.
 - **Ориентация, пропорции и стоп-кадр**: Поворот (`0°`, `90°`, `180°`, `270°`), форматы `9:16`, `4:3`, `16:9` с плавной анимацией (180 мс), зеркалирование, переворот 180° и Freeze Frame.
-- **Надёжное обновление драйвера (Rename-Swap)**: Замена `VirtualCam.dll` через отложенный `VirtualCam.dll.pending` проходит без отката даже при открытых Chrome, Discord и OBS, с отображением списка изменений и напоминанием о перезапуске.
+- **Надёжное обновление (Rename-Swap + SHA-256)**: Замена `VirtualCam.dll` через `VirtualCam.dll.pending` проходит без отката даже при открытых Chrome, Discord и OBS, с проверкой целостности `SHA-256` (`SHA256SUMS.txt` / `digest`) для релизов ПК и Android APK.
 
 ### Студийная оптика Studio Optics и 3D LUT
 - **Аппаратное ускорение Direct3D 11**: Пиксельные шейдеры GPU для цветокоррекции и 3D LUT с минимальной нагрузкой на CPU.
@@ -369,7 +369,7 @@ This project is licensed under the **MIT License**. See [`LICENSE`](LICENSE) for
   - **Motion Glass (`index2.html`, по умолчанию)**: Bento Dark Glass с пружинной физикой и компактным доком.
   - **Classic Aqua (`index3.html`)**: Стиль Mac OS X Aqua с полосатой текстурой и гелевыми кнопками.
 - **Трёхъязычная локализация**: Английский (EN), Русский (RU) и Украинский (UK).
-- **Память сопряжения и пробуждение ПК**: Сохранённые телефоны распознаются по постоянному токену и имени устройства даже после смены IP по DHCP; поддерживается удалённое пробуждение окна ПК со смартфона (`/api/wake`).
+- **Память сопряжения, DHCP-дедупликация и Strict Wi-Fi**: Сохранённые телефоны распознаются по постоянному токену и имени устройства с автоматической заменой устаревших DHCP-IP; доступна строгая `MCAUTH` токен-авторизация TCP-потока (`allow_legacy_tcp`, чип `STRICT / OPEN` на Android, `POST`-only мутирующие эндпоинты) и пробуждение окна ПК (`/api/wake`).
 - **Системный трей и HUD**: Настройка `close_to_tray`, автозапуск с Windows, скрытая диагностическая консоль (`SW_HIDE`) и HUD-телеметрия.
 - **Локальные горячие клавиши окна VirtualCam** *(глобальный перехват отключён, чтобы не конфликтовать с сочетаниями вроде `Ctrl+Shift+T` в браузерах)*:
   - <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>1</kbd> / <kbd>2</kbd> : Переключить канал Multi-Cam 1 / 2
@@ -390,14 +390,14 @@ This project is licensed under the **MIT License**. See [`LICENSE`](LICENSE) for
 ## Быстрый запуск
 
 ### Способы установки
-- **Рекомендуемый (в один клик):** Скачайте и запустите **`VirtualCam_Setup_v3.1.0.exe`** из раздела [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Инсталлятор развернёт модули в `adb/`, `ffmpeg/`, `web/` и зарегистрирует `VirtualCam.dll`.
+- **Рекомендуемый (в один клик):** Скачайте и запустите **`VirtualCam_Setup_v3.2.0.exe`** из раздела [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Инсталлятор развернёт модули в `adb/`, `ffmpeg/`, `web/` и зарегистрирует `VirtualCam.dll`.
 - **Быстрое автообновление (Hot-Swap + Rename-Swap):** При наличии установленной версии клиент загружает **`VirtualCam_Update.zip`** и бесшовно обновляет файлы, включая заблокированный драйвер `VirtualCam.dll`.
-- **Приложение Android:** Установите **`VirtualCam-v3.1.0.apk`** на смартфон.
+- **Приложение Android:** Установите **`VirtualCam-v3.2.0.apk`** на смартфон.
 - **Портативная версия:** Распакуйте `VirtualCam_Update.zip` и выполните `regsvr32.exe /s VirtualCam.dll` от имени администратора.
 
 ### Системные требования
 - **ОС:** Windows 10 (1903+) или Windows 11 (64-бит).
-- **Смартфон:** Установленный клиент VirtualCam Companion (`VirtualCam-v3.1.0.apk`) на Android 8.0+.
+- **Смартфон:** Установленный клиент VirtualCam Companion (`VirtualCam-v3.2.0.apk`) на Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (включён в инсталлятор).
 
 ### Подключение по USB (Минимальная задержка)
@@ -464,11 +464,11 @@ regsvr32.exe /u /s bin\VirtualCam.dll
 | :--- | :--- | :--- |
 | **Роздільна здатність** | 4K UHD (3840x2160), 1080p FHD (1920x1080), 720p HD (1280x720) | Динамічний список роздільностей DirectShow (`3840x2160`, `1920x1080`, `1280x720`, `960x540`, `640x360` 16:9 @ 30 FPS) під обрану стелю |
 | **Формати пікселів** | `I420`, `NV12`, `RGB24` | Пряма SSE2-конвертація `NV12 -> I420` та SSE2 2x2 даунскейл без залежності від OpenMP у драйвері |
-| **Частота кадрів** | 60 FPS, 30 FPS | Нативний захват 60 FPS (720p/1080p) та синтез 30->60 FPS на GPU D3D11 |
+| **Частота кадрів** | 60 FPS, 30 FPS | Нативний захват 60 FPS (720p/1080p) з автовідновленням 60 FPS між лінзами та синтез `FG:60` лише на 60-FPS сенсорах |
 | **Затримка (Glass-to-Glass)** | ~10–15 мс (USB 3.0), < 30 мс (Wi-Fi 5 ГГц) | Конвеєр `D3D11` zero-copy, спільна пам'ять Windows MMF та небуферизований TCP |
 | **Відеокодек** | HEVC / H.265 | Апаратний енкодер `MediaCodec` (Android) + `D3D11VA` / `NVDEC` / FFmpeg (ПК) |
 | **Аудіопотік** | 48 кГц, 16 біт PCM | Окремий TCP-потік (`:8555`) + WASAPI Dual-Mic Mix та вибір пристрою виводу |
-| **Віртуальні драйвери** | DirectShow & Media Foundation COM | `VirtualCam.dll` (`"Native High-Speed Cam"` та `"VirtualCam Native Microphone"`) |
+| **Віртуальні драйвери** | DirectShow, Media Foundation COM і Win11 FrameServer | `VirtualCam.dll` (`"Native High-Speed Cam"`, `"VirtualCam Native Microphone"`) + підтримка Win11 (`win11_vcam.hpp`) |
 | **Мережеві порти** | `8000` (Web UI/API), `8080` (Phone API), `8554` (Video TCP), `8555` (Audio TCP), `8888` (UDP Discovery) | Автоматичне перенаправлення портів через ADB по USB |
 | **Сумісність з ОС** | Windows 10 (1903+) / Windows 11 (x64) | Android-додаток вимагає Android 8.0+ (API 26–35) |
 
@@ -480,10 +480,10 @@ regsvr32.exe /u /s bin\VirtualCam.dll
 - **Zero-Copy GPU-конвеєр D3D11**: Декодування H.265 через `D3D11VA` / `NVDEC` безпосередньо у текстури GPU, колірна корекція на відеокарті та запис `NV12` у спільну пам'ять Windows Shared Memory.
 - **Оптимізація браузерів (I420 + SSE2)**: `VirtualCam.dll` віддає потік `I420` із SSE2-конвертацією `NV12 -> I420` та SSE2 2x2 даунскейлом без OpenMP, знижуючи навантаження `VideoCaptureService` у Chrome, Edge та Brave.
 - **Динамічна стеля роздільної здатності**: Список пінів DirectShow (`3840x2160` .. `640x360`) автоматично підлаштовується під обрану роздільність (720p / 1080p / 4K).
-- **Плавні 60 FPS**: Нативний захват 60 FPS і синтез проміжних кадрів на D3D11 GPU (`30 -> 60 FPS` нижче 4K).
+- **Чесні 60 FPS та автовідновлення**: Нативний захват 60 FPS з автоматичним відновленням `60 -> 30 -> 60 FPS` при поверненні з фронтальної/0.5x/Macro камери на основну; синтез `FG:60` вимикається на 30-FPS сенсорах, а в HUD показується реальний FPS телефона.
 - **Захист від накопичення буфера (Anti-Bufferbloat)**: Неблокуючий моніторинг черги сокета через `ioctlsocket(FIONREAD)` відкидає застарілі кадри.
 - **Орієнтація, пропорції та стоп-кадр**: Поворот (`0°`, `90°`, `180°`, `270°`), формати `9:16`, `4:3`, `16:9` із плавним переходом (180 мс), дзеркалювання, розворот 180° і Freeze Frame.
-- **Надійне оновлення драйвера (Rename-Swap)**: Заміна `VirtualCam.dll` через `VirtualCam.dll.pending` проходить без відкату навіть при відкритих Chrome, Discord чи OBS, із показом списку змін та нагадуванням про перезапуск.
+- **Надійне оновлення (Rename-Swap + SHA-256)**: Заміна `VirtualCam.dll` через `VirtualCam.dll.pending` проходить без відкату навіть при відкритих Chrome, Discord чи OBS, з перевіркою цілісності `SHA-256` (`SHA256SUMS.txt` / `digest`) для релізів ПК та Android APK.
 
 ### Студійна оптика Studio Optics та 3D LUT
 - **Апаратне прискорення Direct3D 11**: Піксельні шейдери GPU для корекції кольору та 3D LUT із мінімальним навантаженням на процесор.
@@ -515,7 +515,7 @@ regsvr32.exe /u /s bin\VirtualCam.dll
   - **Motion Glass (`index2.html`, за замовчуванням)**: Сучасний Bento Dark Glass із пружинною фізикою та доком керування.
   - **Classic Aqua (`index3.html`)**: Стиль Mac OS X Aqua зі смугастою текстурою та гелевими кнопками.
 - **Тримовна локалізація**: Англійська (EN), Російська (RU) та Українська (UK).
-- **Пам'ять сполучення та пробудження ПК**: Збережені телефони розпізнаються за постійним токеном та іменем пристрою навіть після зміни IP через DHCP; підтримується пробудження вікна ПК зі смартфона (`/api/wake`).
+- **Пам'ять сполучення, DHCP-дедуплікація та Strict Wi-Fi**: Збережені телефони розпізнаються за постійним токеном та іменем пристрою з автоматичною заміною застарілих DHCP-IP; доступна сувора `MCAUTH` токен-авторизація TCP-потоку (`allow_legacy_tcp`, чип `STRICT / OPEN` на Android, `POST`-only мутуючі ендпоінти) та пробудження вікна ПК (`/api/wake`).
 - **Системний трей і HUD**: Опція `close_to_tray`, автозапуск із Windows, прихована консоль діагностики (`SW_HIDE`) та HUD-телеметрія.
 - **Локальні гарячі клавіші вікна VirtualCam** *(глобальне перехоплення вимкнене, щоб не блокувати комбінації на кшталт `Ctrl+Shift+T` у браузерах)*:
   - <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>1</kbd> / <kbd>2</kbd> : Перемкнути канал Multi-Cam 1 / 2
@@ -536,14 +536,14 @@ regsvr32.exe /u /s bin\VirtualCam.dll
 ## Швидкий старт
 
 ### Варіанти встановлення
-- **Рекомендований (в один клік):** Завантажте та запустіть **`VirtualCam_Setup_v3.1.0.exe`** з розділу [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Інсталятор розгортає модулі в `adb/`, `ffmpeg/`, `web/` та автоматично реєструє `VirtualCam.dll`.
+- **Рекомендований (в один клік):** Завантажте та запустіть **`VirtualCam_Setup_v3.2.0.exe`** з розділу [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Інсталятор розгортає модулі в `adb/`, `ffmpeg/`, `web/` та автоматично реєструє `VirtualCam.dll`.
 - **Швидке безшовне автооновлення (Hot-Swap + Rename-Swap):** Програма завантажує архів **`VirtualCam_Update.zip`** і замінює бінарні файли, включаючи заблокований драйвер `VirtualCam.dll`.
-- **Мобільний додаток Android:** Встановіть **`VirtualCam-v3.1.0.apk`** на смартфон.
+- **Мобільний додаток Android:** Встановіть **`VirtualCam-v3.2.0.apk`** на смартфон.
 - **Портативна версія:** Розпакуйте `VirtualCam_Update.zip` та виконайте `regsvr32.exe /s VirtualCam.dll` від імені адміністратора.
 
 ### Системні вимоги
 - **ОС:** Windows 10 (1903+) або Windows 11 (64-біт).
-- **Мобільний додаток:** Клієнт VirtualCam Companion (`VirtualCam-v3.1.0.apk`) на Android 8.0+.
+- **Мобільний додаток:** Клієнт VirtualCam Companion (`VirtualCam-v3.2.0.apk`) на Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (входить до інсталятора).
 
 ### Підключення через USB (Найкраща якість та стабільність)

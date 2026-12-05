@@ -16,8 +16,12 @@ TcpReceiver::~TcpReceiver() {
     WSACleanup();
 }
 
-bool TcpReceiver::connectToPhone(const std::string& ip, int port) {
+bool TcpReceiver::connectToPhone(const std::string& ip, int port, const std::string& authToken, bool allowLegacyTcp) {
     stop();
+
+    if (!allowLegacyTcp && !isLoopbackAddress(ip) && authToken.empty()) {
+        return false;
+    }
 
     m_socket = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (m_socket == INVALID_SOCKET) {
@@ -81,6 +85,16 @@ bool TcpReceiver::connectToPhone(const std::string& ip, int port) {
         closesocket(m_socket);
         m_socket = INVALID_SOCKET;
         return false;
+    }
+
+    std::string authPkt = buildAuthHandshakePacket(authToken);
+    if (!authPkt.empty()) {
+        int sent = send(m_socket, authPkt.data(), static_cast<int>(authPkt.size()), 0);
+        if (sent != static_cast<int>(authPkt.size())) {
+            closesocket(m_socket);
+            m_socket = INVALID_SOCKET;
+            return false;
+        }
     }
 
     m_isConnected = true;

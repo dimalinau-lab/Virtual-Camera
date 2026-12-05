@@ -158,6 +158,9 @@ extern "C" {
 #include "tcp_receiver.hpp"
 #include "nvdec_decoder.hpp"
 #include "mf_vcam_writer.hpp"
+#include "win11_vcam.hpp"
+#include "adb_helper.hpp"
+#include "driver_registrar.hpp"
 #include "audio_receiver.hpp"
 #include "udp_discovery.hpp"
 #include "studio_optics.hpp"
@@ -173,278 +176,6 @@ extern "C" {
 
 
 static HttpServer g_httpServer;
-
-bool isRunAsAdmin() {
-    BOOL isAdmin = FALSE;
-    PSID adminGroup = nullptr;
-    SID_IDENTIFIER_AUTHORITY ntAuthority = SECURITY_NT_AUTHORITY;
-
-    if (AllocateAndInitializeSid(&ntAuthority, 2, SECURITY_BUILTIN_DOMAIN_RID,
-        DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &adminGroup)) {
-        CheckTokenMembership(nullptr, adminGroup, &isAdmin);
-        FreeSid(adminGroup);
-    }
-    return isAdmin == TRUE;
-}
-
-bool relaunchAsAdmin(const std::wstring& extraArg = L"--register") {
-    wchar_t exePath[MAX_PATH];
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-
-    SHELLEXECUTEINFOW sei = { sizeof(sei) };
-    sei.lpVerb = L"runas";
-    sei.lpFile = exePath;
-    sei.lpParameters = extraArg.c_str();
-    sei.nShow = SW_NORMAL;
-    sei.fMask = SEE_MASK_FLAG_NO_UI;
-
-    return ShellExecuteExW(&sei) == TRUE;
-}
-
-std::filesystem::path getExpectedVirtualCamDllPath() {
-    wchar_t exePath[MAX_PATH];
-    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return {};
-    return std::filesystem::path(exePath).parent_path() / L"VirtualCam.dll";
-}
-
-bool isComDllRegisteredToPath(const std::wstring& categoryInstanceSubkey, const std::wstring& clsidStr, const std::filesystem::path& expectedDllPath) {
-    HKEY hCatKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, categoryInstanceSubkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hCatKey) != ERROR_SUCCESS) {
-        return false;
-    }
-    RegCloseKey(hCatKey);
-
-    std::wstring inprocKey = L"SOFTWARE\\Classes\\CLSID\\" + clsidStr + L"\\InprocServer32";
-    HKEY hInproc = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, inprocKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hInproc) != ERROR_SUCCESS) {
-        return false;
-    }
-
-    wchar_t registeredPath[MAX_PATH * 2] = {};
-    DWORD type = 0;
-    DWORD cbData = sizeof(registeredPath);
-    LSTATUS st = RegQueryValueExW(hInproc, nullptr, nullptr, &type, reinterpret_cast<BYTE*>(registeredPath), &cbData);
-    RegCloseKey(hInproc);
-
-    if (st != ERROR_SUCCESS || (type != REG_SZ && type != REG_EXPAND_SZ) || registeredPath[0] == L'\0') {
-        return false;
-    }
-
-    std::error_code ec;
-    std::filesystem::path regPath(registeredPath);
-    if (std::filesystem::exists(regPath, ec) && std::filesystem::exists(expectedDllPath, ec)) {
-        if (std::filesystem::equivalent(regPath, expectedDllPath, ec)) {
-            return true;
-        }
-    }
-    return _wcsicmp(regPath.lexically_normal().c_str(), expectedDllPath.lexically_normal().c_str()) == 0;
-}
-
-bool isCameraRegistered() {
-    std::filesystem::path expectedDll = getExpectedVirtualCamDllPath();
-    if (expectedDll.empty()) return false;
-    std::wstring catSubkey = std::wstring(L"CLSID\\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\\Instance\\") + SZ_CLSID_NativeVirtualCam;
-    return isComDllRegisteredToPath(catSubkey, SZ_CLSID_NativeVirtualCam, expectedDll);
-}
-
-bool isMicRegistered() {
-    std::filesystem::path expectedDll = getExpectedVirtualCamDllPath();
-    if (expectedDll.empty()) return false;
-    std::wstring catSubkey = std::wstring(L"CLSID\\{33D9A762-90C8-11d0-BD43-00A0C911CE86}\\Instance\\") + SZ_CLSID_VirtualCamNativeMic;
-    return isComDllRegisteredToPath(catSubkey, SZ_CLSID_VirtualCamNativeMic, expectedDll);
-}
-
-bool registerVirtualCamDll() {
-    std::filesystem::path dllPath = getExpectedVirtualCamDllPath();
-    if (dllPath.empty() || !std::filesystem::exists(dllPath)) return false;
-
-    HMODULE hDll = LoadLibraryExW(dllPath.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-    if (!hDll) return false;
-
-    using DllRegFn = HRESULT(STDAPICALLTYPE*)();
-    auto pfnRegister = reinterpret_cast<DllRegFn>(GetProcAddress(hDll, "DllRegisterServer"));
-    if (!pfnRegister) {
-        FreeLibrary(hDll);
-        return false;
-    }
-
-    HRESULT hr = pfnRegister();
-    FreeLibrary(hDll);
-    return SUCCEEDED(hr);
-}
-
-bool registerVirtualMicDevice(const std::wstring& dllPath) {
-    HKEY hKey = nullptr;
-    std::wstring clsidStr = SZ_CLSID_VirtualCamNativeMic;
-    std::wstring keyPath = L"CLSID\\" + clsidStr;
-
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, keyPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hKey, nullptr) != ERROR_SUCCESS) {
-        return false;
-    }
-
-    const wchar_t* friendlyName = L"VirtualCam Native Microphone";
-    RegSetValueExW(hKey, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(friendlyName), static_cast<DWORD>((wcslen(friendlyName) + 1) * sizeof(wchar_t)));
-
-    HKEY hInproc = nullptr;
-    if (RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hInproc, nullptr) == ERROR_SUCCESS) {
-        RegSetValueExW(hInproc, nullptr, 0, REG_SZ, reinterpret_cast<const BYTE*>(dllPath.c_str()), static_cast<DWORD>((dllPath.length() + 1) * sizeof(wchar_t)));
-        const wchar_t* threading = L"Both";
-        RegSetValueExW(hInproc, L"ThreadingModel", 0, REG_SZ, reinterpret_cast<const BYTE*>(threading), static_cast<DWORD>((wcslen(threading) + 1) * sizeof(wchar_t)));
-        RegCloseKey(hInproc);
-    }
-    RegCloseKey(hKey);
-
-    std::wstring catPath = L"CLSID\\{33D9A762-90C8-11d0-BD43-00A0C911CE86}\\Instance\\" + clsidStr;
-    HKEY hCat = nullptr;
-    if (RegCreateKeyExW(HKEY_CLASSES_ROOT, catPath.c_str(), 0, nullptr, REG_OPTION_NON_VOLATILE, KEY_WRITE, nullptr, &hCat, nullptr) == ERROR_SUCCESS) {
-        RegSetValueExW(hCat, L"FriendlyName", 0, REG_SZ, reinterpret_cast<const BYTE*>(friendlyName), static_cast<DWORD>((wcslen(friendlyName) + 1) * sizeof(wchar_t)));
-        RegSetValueExW(hCat, L"CLSID", 0, REG_SZ, reinterpret_cast<const BYTE*>(clsidStr.c_str()), static_cast<DWORD>((clsidStr.length() + 1) * sizeof(wchar_t)));
-        RegCloseKey(hCat);
-    }
-
-    return true;
-}
-
-bool registerAllDrivers() {
-    std::filesystem::path dllPath = getExpectedVirtualCamDllPath();
-    if (dllPath.empty()) return false;
-
-    bool okCam = registerVirtualCamDll();
-    bool okMic = registerVirtualMicDevice(dllPath.wstring());
-
-    // VB-Cable установка отключена во избежание конфликтов со сторонними DSP-студиями (Equalizer FD CRAFT)
-    return okCam && okMic;
-}
-
-std::wstring findAdbExecutable() {
-    wchar_t localAppData[MAX_PATH];
-    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localAppData))) {
-        std::filesystem::path sdkPath = std::filesystem::path(localAppData) / L"Android" / L"Sdk" / L"platform-tools" / L"adb.exe";
-        if (std::filesystem::exists(sdkPath)) return L"\"" + sdkPath.wstring() + L"\"";
-    }
-
-    wchar_t profile[MAX_PATH];
-    if (GetEnvironmentVariableW(L"USERPROFILE", profile, MAX_PATH) > 0) {
-        std::filesystem::path sdkPath = std::filesystem::path(profile) / L"AppData" / L"Local" / L"Android" / L"Sdk" / L"platform-tools" / L"adb.exe";
-        if (std::filesystem::exists(sdkPath)) return L"\"" + sdkPath.wstring() + L"\"";
-    }
-
-    wchar_t exePath[MAX_PATH];
-    GetModuleFileNameW(nullptr, exePath, MAX_PATH);
-    std::filesystem::path appDir = std::filesystem::path(exePath).parent_path();
-    std::filesystem::path localAdb = appDir / L"adb" / L"adb.exe";
-    if (std::filesystem::exists(localAdb)) return L"\"" + localAdb.wstring() + L"\"";
-    localAdb = appDir / L"adb.exe";
-    if (std::filesystem::exists(localAdb)) return L"\"" + localAdb.wstring() + L"\"";
-
-    return L"adb";
-}
-
-static std::atomic<uint64_t> g_lastAdbForwardTick{ 0 };
-
-bool sendAdbSocketCommand(const std::string& cmd) {
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return false;
-
-    DWORD timeout = 250;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char*)&timeout, sizeof(timeout));
-    setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, (const char*)&timeout, sizeof(timeout));
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(5037);
-    addr.sin_addr.s_addr = inet_addr("127.0.0.1");
-
-    if (connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-        closesocket(s);
-        return false;
-    }
-
-    char hexLen[5];
-    snprintf(hexLen, sizeof(hexLen), "%04x", static_cast<unsigned int>(cmd.length()));
-    std::string packet = std::string(hexLen) + cmd;
-    send(s, packet.c_str(), static_cast<int>(packet.length()), 0);
-
-    char reply[5] = { 0 };
-    int r = recv(s, reply, 4, 0);
-    closesocket(s);
-    return (r == 4 && memcmp(reply, "OKAY", 4) == 0);
-}
-
-bool setupAdbForwards() {
-    uint64_t now = GetTickCount64();
-    if (now - g_lastAdbForwardTick.load() < 2500) {
-        return true;
-    }
-
-    // 1. Мгновенный сокет-проброс через локальный ADB демон (127.0.0.1:5037)
-    bool ok1 = sendAdbSocketCommand("host:forward:tcp:8554;tcp:8554");
-    bool ok2 = sendAdbSocketCommand("host:forward:tcp:8080;tcp:8080");
-    sendAdbSocketCommand("host:reverse:forward:tcp:8000;tcp:8000");
-
-    if (ok1 && ok2) {
-        g_lastAdbForwardTick.store(now);
-        logDebug("[ADB] Сверхбыстрый сокет-проброс портов выполнен (<5 мс)");
-        return true;
-    }
-
-    // 2. Если демон ADB еще не запущен, однократно поднимаем его в фоне
-    std::wstring adb = findAdbExecutable();
-    STARTUPINFOW si{};
-    PROCESS_INFORMATION pi{};
-    si.cb = sizeof(si);
-    si.dwFlags = STARTF_USESHOWWINDOW;
-    si.wShowWindow = SW_HIDE;
-
-    std::wstring startCmd = adb + L" start-server";
-    std::vector<wchar_t> cmdVec(startCmd.begin(), startCmd.end());
-    cmdVec.push_back(L'\0');
-
-    if (CreateProcessW(nullptr, cmdVec.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-        WaitForSingleObject(pi.hProcess, 800);
-        CloseHandle(pi.hProcess);
-        CloseHandle(pi.hThread);
-    }
-
-    ok1 = sendAdbSocketCommand("host:forward:tcp:8554;tcp:8554");
-    ok2 = sendAdbSocketCommand("host:forward:tcp:8080;tcp:8080");
-    sendAdbSocketCommand("host:reverse:forward:tcp:8000;tcp:8000");
-    if (ok1 && ok2) {
-        g_lastAdbForwardTick.store(now);
-        return true;
-    }
-
-    // 3. Фоллбэк через adb.exe forward / reverse
-    auto runHiddenCmd = [](const std::wstring& cmdLine) {
-        STARTUPINFOW s{};
-        PROCESS_INFORMATION p{};
-        s.cb = sizeof(s);
-        s.dwFlags = STARTF_USESHOWWINDOW;
-        s.wShowWindow = SW_HIDE;
-
-        std::vector<wchar_t> vec(cmdLine.begin(), cmdLine.end());
-        vec.push_back(L'\0');
-
-        if (CreateProcessW(nullptr, vec.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &s, &p)) {
-            WaitForSingleObject(p.hProcess, 1000);
-            CloseHandle(p.hProcess);
-            CloseHandle(p.hThread);
-        }
-    };
-
-    runHiddenCmd(adb + L" forward tcp:8554 tcp:8554");
-    runHiddenCmd(adb + L" forward tcp:8080 tcp:8080");
-    runHiddenCmd(adb + L" reverse tcp:8000 tcp:8000");
-    g_lastAdbForwardTick.store(now);
-    return true;
-}
-
-void startUsbAutoConnectWorker() {
-    std::thread([]() {
-        Sleep(100);
-        setupAdbForwards();
-    }).detach();
-}
 
 inline void mirrorNv12(uint8_t* nv12, int w, int h) {
     uint8_t* yPlane = nv12;
@@ -827,6 +558,7 @@ void videoStreamWorker() {
 
     MfVirtualCamWriter vcamWriter;
     vcamWriter.start(canvasW, canvasH, g_currentFps.load());
+    Win11VirtualCamManager::instance().start();
 
     D3D11OpticsPipeline::instance().init(canvasW, canvasH);
 
@@ -855,6 +587,7 @@ void videoStreamWorker() {
     std::atomic<bool> hasPrevNv12{ false };
     float smoothIntervalMs = 33.3f;
     std::atomic<int> fpsCounter{ 0 };
+    std::atomic<int> inputFpsCounter{ 0 };
     std::mutex emitMutex;
     auto lastFpsTime = std::chrono::steady_clock::now();
     auto lastTrollFrameTime = std::chrono::steady_clock::now();
@@ -931,12 +664,15 @@ void videoStreamWorker() {
     int previewSkipCounter = 0;
     bool lastLandscapeMode = g_isLandscapeMode.load();
     int lastAspectMode = g_aspectRatioMode.load();
+    int connectFailStreak = 0;
+    std::string lastAttemptTarget;
 
     while (g_isAppRunning) {
         if (g_resolutionChanged.exchange(false)) {
             applyCanvasResize(g_currentWidth.load(), g_currentHeight.load());
         }
         if (!g_connectRequested && !g_isStreamActive) {
+            connectFailStreak = 0;
             Sleep(20);
             continue;
         }
@@ -951,17 +687,35 @@ void videoStreamWorker() {
             mode = g_targetMode;
         }
 
-        if (mode == "usb") {
+        const std::string targetKey = mode + "|" + ip + ":" + std::to_string(port);
+        if (targetKey != lastAttemptTarget) {
+            lastAttemptTarget = targetKey;
+            connectFailStreak = 0;
+        }
+
+        if (mode == "usb" && (connectFailStreak == 0 || (connectFailStreak % 4 == 0))) {
             setupAdbForwards();
         }
 
-        logDebug("[STREAM] Connect requested to: " + ip + ":" + std::to_string(port));
+        if (connectFailStreak == 0) {
+            logDebug("[STREAM] Connect requested to: " + ip + ":" + std::to_string(port));
+        }
 
-        if (!receiver.connectToPhone(ip, port)) {
-            logDebug("[STREAM] receiver.connectToPhone failed");
-            Sleep(250);
+        const std::string authToken = ConfigManager::instance().getTokenForIp(ip);
+        const bool allowLegacyTcp = ConfigManager::instance().get().allow_legacy_tcp;
+        if (!receiver.connectToPhone(ip, port, authToken, allowLegacyTcp)) {
+            ++connectFailStreak;
+            if (connectFailStreak == 1 || connectFailStreak == 3 || (connectFailStreak % 10 == 0)) {
+                logDebug("[STREAM] receiver.connectToPhone failed (attempt #" + std::to_string(connectFailStreak) + ")");
+            }
+            const int shift = (std::min)(connectFailStreak - 1, 5);
+            const int backoffMs = (std::min)(8000, 250 << shift);
+            for (int slept = 0; slept < backoffMs && g_isAppRunning && (g_connectRequested || g_isStreamActive); slept += 100) {
+                Sleep(100);
+            }
             continue;
         }
+        connectFailStreak = 0;
         logDebug("[STREAM] receiver.connectToPhone succeeded");
 
         int nodelay = 1;
@@ -1360,7 +1114,8 @@ void videoStreamWorker() {
             }
 
             {
-                bool want60Fps = (g_currentFps.load() >= 60) && (canvasW < 3840) && !g_trollFpsLimit.load() && !g_privacyShield.load();
+                bool sensorSupports60 = (g_phoneMaxFps.load() >= 60);
+                bool want60Fps = sensorSupports60 && (g_currentFps.load() >= 60) && (canvasW < 3840) && !g_trollFpsLimit.load() && !g_privacyShield.load();
                 if (!want60Fps) {
                     if (motionSynthActive) {
                         motionSynthActive = false;
@@ -1494,6 +1249,7 @@ void videoStreamWorker() {
                         mirrorNv12(nv12Buffer.data(), canvasW, canvasH);
                     }
 
+                    inputFpsCounter.fetch_add(1, std::memory_order_relaxed);
                     emitNv12Frame(nv12Buffer.data());
 
                     int curFps = g_currentFps.load();
@@ -1516,14 +1272,16 @@ void videoStreamWorker() {
                     std::chrono::duration<float> elapsed = now - lastFpsTime;
                     if (elapsed.count() >= 1.0f) {
                         float currentFps = fpsCounter.exchange(0, std::memory_order_relaxed) / elapsed.count();
+                        float sourceFps = inputFpsCounter.exchange(0, std::memory_order_relaxed) / elapsed.count();
+                        float hudFpsVal = (sourceFps > 0.5f) ? sourceFps : currentFps;
                         float avgInterval = intervalSamples > 0 ? (sumIntervalMs / intervalSamples) : 0.0f;
 
                         std::string resBadge = std::to_string(prevInW) + "×" + std::to_string(prevInH);
-                        g_httpServer.updateTelemetry(currentFps, "", resBadge);
+                        g_httpServer.updateTelemetry(hudFpsVal, "", resBadge);
 
                         printf("------------------------------------------------------------------------------------\n");
-                        printf(">>> [STATS 1s] FPS: %4.1f | Средний Δt: %5.2f ms (Мин: %5.2f, Макс: %5.2f) | Рендер: %4.2f ms\n",
-                            currentFps, avgInterval, (minIntervalMs < 9000 ? minIntervalMs : 0.0f),
+                        printf(">>> [STATS 1s] FPS: %4.1f (src %4.1f) | Средний Δt: %5.2f ms (Мин: %5.2f, Макс: %5.2f) | Рендер: %4.2f ms\n",
+                            currentFps, hudFpsVal, avgInterval, (minIntervalMs < 9000 ? minIntervalMs : 0.0f),
                             maxIntervalMs, pipelineMs);
                         printf("------------------------------------------------------------------------------------\n");
 
@@ -1783,6 +1541,7 @@ void videoStreamWorker() {
                         didSynth = false;
                     }
 
+                    inputFpsCounter.fetch_add(1, std::memory_order_relaxed);
                     if (usedD3D11) {
                         if (didSynth) {
                             // Zero-Lookahead Pacing: сразу отдаём F(n-0.5), а через ~halfInterval реальный кадр Fn
@@ -1892,7 +1651,8 @@ void videoStreamWorker() {
 
                             sws_scale(swsCanvasToNv12, srcSlice, srcStride, 0, canvasH, dstSlice, dstStride);
 
-                            emitNv12Frame(nv12Buffer.data());
+                            inputFpsCounter.fetch_add(1, std::memory_order_relaxed);
+                    emitNv12Frame(nv12Buffer.data());
                         }
 
                         int curFps = g_currentFps.load();
@@ -1919,20 +1679,22 @@ void videoStreamWorker() {
                     std::chrono::duration<float> elapsed = now - lastFpsTime;
                     if (elapsed.count() >= 1.0f) {
                         float currentFps = fpsCounter.exchange(0, std::memory_order_relaxed) / elapsed.count();
+                        float sourceFps = inputFpsCounter.exchange(0, std::memory_order_relaxed) / elapsed.count();
+                        float hudFpsVal = (sourceFps > 0.5f) ? sourceFps : currentFps;
                         float avgInterval = intervalSamples > 0 ? (sumIntervalMs / intervalSamples) : 0.0f;
 
                         std::string resBadge = isLandscape ? (std::to_string(prevInW) + "×" + std::to_string(prevInH))
                                                            : (std::to_string(prevInH) + "×" + std::to_string(prevInW));
-                        g_httpServer.updateTelemetry(currentFps, "", resBadge);
+                        g_httpServer.updateTelemetry(hudFpsVal, "", resBadge);
 
                         printf("------------------------------------------------------------------------------------\n");
                         int stallSkips = D3D11OpticsPipeline::instance().getStallSkipCount();
                         D3D11OpticsPipeline::instance().resetStallSkipCount();
-                        printf("→→→ [STATS 1s %s | D3D11: %s%s%s] FPS: %4.1f | Средний Δt: %5.2f ms (Мин: %5.2f, Макс: %5.2f) | Декод: %4.2f ms | Рендер: %4.2f ms\n",
+                        printf("→→→ [STATS 1s %s | D3D11: %s%s%s] FPS: %4.1f (src %4.1f) | Средний Δt: %5.2f ms (Мин: %5.2f, Макс: %5.2f) | Декод: %4.2f ms | Рендер: %4.2f ms\n",
                             isLandscape ? "FX" : "PORTRAIT", (usedD3D11 ? "ON" : "OFF"),
                             (motionSynthActive ? " | FG:60" : ""),
                             (stallSkips > 0 ? (std::string(" | GPU-Stall skip: ") + std::to_string(stallSkips)).c_str() : ""),
-                            currentFps, avgInterval, (minIntervalMs < 9000 ? minIntervalMs : 0.0f),
+                            currentFps, hudFpsVal, avgInterval, (minIntervalMs < 9000 ? minIntervalMs : 0.0f),
                             maxIntervalMs, decodeMs, renderMs);
                         printf("------------------------------------------------------------------------------------\n");
 
@@ -1964,6 +1726,8 @@ void videoStreamWorker() {
         if (g_isStreamActive.load()) {
             Sleep(250);
             g_connectRequested = true;
+        } else {
+            vcamWriter.clearLiveState();
         }
     }
 
@@ -1972,6 +1736,7 @@ void videoStreamWorker() {
     if (swsDirectToNv12) sws_freeContext(swsDirectToNv12);
     if (swsLandscape) sws_freeContext(swsLandscape);
     if (swsCanvasToNv12) sws_freeContext(swsCanvasToNv12);
+    Win11VirtualCamManager::instance().stop();
     vcamWriter.stop();
 
     if (didCoInitWorker) CoUninitialize();

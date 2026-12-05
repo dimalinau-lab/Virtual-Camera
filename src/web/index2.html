@@ -19,6 +19,7 @@
         }
     </script>
     <script src="translations.js"></script>
+    <script src="app_core.js"></script>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 
     <script>
@@ -137,10 +138,6 @@
         }
         .spring-tap:active {
             transform: scale(0.95);
-        }
-            -webkit-backdrop-filter: blur(24px);
-            border: 1px solid rgba(255, 255, 255, 0.1);
-            box-shadow: 0 25px 50px -12px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.05);
         }
 
         /* Pixel-perfect toggle switch travel */
@@ -1327,6 +1324,24 @@
                     </div>
                 </div>
 
+                <!-- Строгая авторизация TCP-потока и статус Win11 VirtualCam (Bento Card) -->
+                <div class="bg-white/5 rounded-2xl p-4 border border-white/5 flex flex-col gap-3">
+                    <div class="flex justify-between items-center cursor-pointer" onclick="toggleCheckbox(event, 'strictTcpAuthToggle')">
+                        <div class="flex flex-col pr-4">
+                            <span class="text-sm text-zinc-200 font-medium" data-i18n="strictTcpTitle">Строгая авторизация Wi-Fi потока</span>
+                            <span class="text-[11px] text-zinc-400 mt-0.5" data-i18n="strictTcpDesc">Требовать токен сопряжения для TCP видео/аудио (без legacy-совместимости)</span>
+                        </div>
+                        <label class="relative inline-flex items-center cursor-pointer flex-shrink-0" onclick="event.stopPropagation()">
+                            <input type="checkbox" id="strictTcpAuthToggle" onchange="onAppSettingChange()" class="sr-only peer">
+                            <div class="w-10 h-5 bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-5 after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-koko-red"></div>
+                        </label>
+                    </div>
+                    <div class="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
+                        <span class="text-zinc-400" data-i18n="win11VcamTitle">Драйвер виртуальной камеры</span>
+                        <span id="win11VcamStatusBadge" class="text-[11px] font-mono text-zinc-300 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10">DirectShow</span>
+                    </div>
+                </div>
+
                 <!-- Горячие клавиши (Bento Card) -->
                 <div class="bg-white/5 rounded-2xl p-4 border border-white/5 flex flex-col gap-3">
                     <div class="flex items-center justify-between">
@@ -1734,66 +1749,13 @@
         }
 
         window.onSystemHotkey = function (action) {
-            if (action === 'mic_muted') {
-                updateMicMuteUI(true);
-                showToast("Микрофон: Выключен (Ctrl+Shift+M)", "mute");
-            } else if (action === 'mic_unmuted') {
-                updateMicMuteUI(false);
-                showToast("Микрофон: Активен (Ctrl+Shift+M)", "active");
-            } else if (action === 'privacy_on') {
-                showToast("Шторка активна (Blackout) [Ctrl+Shift+B]", "mute");
-            } else if (action === 'privacy_off') {
-                showToast("Шторка отключена [Ctrl+Shift+B]", "active");
-            } else if (action === 'cam_front') {
-                showToast("Камера: Фронтальная [Ctrl+Shift+C]", "active");
-            } else if (action === 'cam_back') {
-                showToast("Камера: Основная [Ctrl+Shift+C]", "active");
-            } else if (action === 'troll_on') {
-                showToast("Troll FX: Включены [Ctrl+Shift+T]", "troll");
-            } else if (action === 'troll_off') {
-                showToast("Troll FX: Выключены [Ctrl+Shift+T]", "active");
-            } else if (action === 'gsm_burst') {
-                const dict = translations[currentLang] || translations.en;
-                showToast(dict.trollGsmBurstToast || "2G GSM Buzz: Incoming Call [Ctrl+Shift+G]", "troll");
-            } else if (action === 'console_shown') {
-                const el = document.getElementById('showConsoleToggle');
-                if (el) el.checked = true;
-                showToast("Консоль отладки: Показана", "active");
-            } else if (action === 'console_hidden') {
-                const el = document.getElementById('showConsoleToggle');
-                if (el) el.checked = false;
-                showToast("Консоль отладки: Скрыта", "active");
-            } else if (action === 'tray_close_on') {
-                const el = document.getElementById('closeToTrayToggle');
-                if (el) el.checked = true;
-                showToast("Сворачивание в трей включено", "active");
-            } else if (action === 'tray_close_off') {
-                const el = document.getElementById('closeToTrayToggle');
-                if (el) el.checked = false;
-                showToast("Сворачивание в трей выключено", "mute");
-            } else if (action === 'flip180_on') {
-                const el = document.getElementById('flip180Toggle');
-                if (el) el.checked = true;
-                showToast("Поворот 180°: Включен", "active");
-            } else if (action === 'flip180_off') {
-                const el = document.getElementById('flip180Toggle');
-                if (el) el.checked = false;
-                showToast("Поворот 180°: Выключен", "active");
-            } else if (action === 'multicam_1') {
-                switchMulticamChannel(1);
-            } else if (action === 'multicam_2') {
-                switchMulticamChannel(2);
-            } else if (action === 'hud_toggle') {
-                toggleHudTelemetry();
-            } else if (action === 'freeze_on') {
-                showToast("Стоп-кадр: ВКЛЮЧЕН (Ctrl+Shift+F)", "troll");
-            } else if (action === 'freeze_off') {
-                showToast("Стоп-кадр: ВЫКЛЮЧЕН (Ctrl+Shift+F)", "active");
-            } else if (action === 'pip_on') {
-                showToast("Компактный PIP: ВКЛ (Ctrl+Shift+P)", "active");
-            } else if (action === 'pip_off') {
-                showToast("Обычный режим (Ctrl+Shift+P)", "active");
-            }
+            VcamCore.handleSystemHotkey(action, {
+                notify: showToast,
+                updateMicMuteUI: updateMicMuteUI,
+                switchMulticamChannel: switchMulticamChannel,
+                toggleHudTelemetry: toggleHudTelemetry,
+                getLang: function () { return currentLang; }
+            });
         };
 
         let activeMulticamChannel = 1;
@@ -1813,7 +1775,7 @@
                 if (tallyText) tallyText.innerText = "CAM 2: LIVE";
                 showToast("Director Switch: [CAM 2: DESK // LIVE]", "active");
             }
-            fetch('http://127.0.0.1:8000/api/multicam?channel=' + ch, { method: 'POST' }).catch(() => { });
+            VcamCore.notifyMulticamChannel(ch);
         }
 
         // --- 1. АНИМАЦИИ (Anime.js + Offline Safe Fallback) ---
@@ -1968,13 +1930,12 @@
         // --- 3. ОРИГИНАЛЬНОЕ API И ПОДКЛЮЧЕНИЕ ---
         let currentPhoneRes = "1080p";
         let currentPhoneFps = 60;
+        let preferredPhoneFps = 60;
         let phoneMaxFps = 60;
         let phoneCurrentCamera = 'back';
         let isVertical = true;
         let isMicMuted = false;
 
-        const btnWifi = document.getElementById('btnWifi');
-        const btnAdb = document.getElementById('btnAdb');
         const btnDisconnect = document.getElementById('btnDisconnect');
         const videoStream = document.getElementById('videoStream');
         const videoPlaceholder = document.getElementById('videoPlaceholder');
@@ -1992,38 +1953,16 @@
         let savedPairedDevices = JSON.parse(localStorage.getItem('vcam_paired_list') || '{}');
 
         function isDevicePaired(dev) {
-            if (!dev) return false;
-            const byIp = dev.ip ? savedPairedDevices[dev.ip] : null;
-            if (byIp && (byIp.paired || byIp.token)) return true;
-            if (dev.name) {
-                return Object.values(savedPairedDevices).some(p => p.name === dev.name && (p.paired || p.token));
-            }
-            return false;
+            return VcamCore.isDevicePaired(dev, savedPairedDevices);
         }
 
         // Синхронизация доверенных устройств из системного конфига ПК
         async function syncPairedDevicesFromBackend() {
-            try {
-                let res = await fetch('http://127.0.0.1:8000/api/paired_devices');
-                if (res.ok) {
-                    let list = await res.json();
-                    let map = {};
-                    for (let item of list) {
-                        if (item.ip) {
-                            const prev = savedPairedDevices[item.ip];
-                            map[item.ip] = {
-                                name: item.name || item.ip,
-                                ip: item.ip,
-                                paired: !!item.paired,
-                                token: (prev && prev.token) ? prev.token : (item.token || "")
-                            };
-                        }
-                    }
-                    savedPairedDevices = map;
-                    localStorage.setItem('vcam_paired_list', JSON.stringify(savedPairedDevices));
-                    updateDevicesDropdownUI();
-                }
-            } catch (_) { }
+            const map = await VcamCore.syncPairedDevices(savedPairedDevices);
+            if (map) {
+                savedPairedDevices = map;
+                updateDevicesDropdownUI();
+            }
         }
         syncPairedDevicesFromBackend();
 
@@ -2031,16 +1970,12 @@
         let lastDeviceHash = '';
         async function refreshDevicesList() {
             if (activeConnectionMode === 'none') {
-                try {
-                    let res = await fetch('http://127.0.0.1:8000/api/devices');
-                    let list = await res.json();
-                    let hash = JSON.stringify(list);
-                    if (hash !== lastDeviceHash) {
-                        lastDeviceHash = hash;
-                        availableDevices = list;
-                        updateDevicesDropdownUI();
-                    }
-                } catch (_) { }
+                const res = await VcamCore.fetchDevicesIfChanged(lastDeviceHash);
+                if (res.changed) {
+                    lastDeviceHash = res.hash;
+                    availableDevices = res.list;
+                    updateDevicesDropdownUI();
+                }
             }
         }
         setInterval(refreshDevicesList, 1500);
@@ -2069,6 +2004,9 @@
             try {
                 const res = await fetch('http://127.0.0.1:8000/api/telemetry');
                 const t = await res.json();
+                if (t) {
+                    VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
+                }
                 if (t && t.streaming) {
                     if (activeConnectionMode === 'none' || (videoStream && videoStream.classList.contains('hidden'))) {
                         setConnected(true, t.mode || 'wifi');
@@ -2132,6 +2070,9 @@
             try {
                 const res = await fetch('http://127.0.0.1:8000/api/telemetry');
                 const t = await res.json();
+                if (t) {
+                    VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
+                }
                 if (t && t.streaming) {
                     setConnected(true, t.mode || 'wifi');
                     if (videoStream) {
@@ -2173,7 +2114,7 @@
             } else if (!selectedDevice) {
                 const pairedKeys = Object.keys(savedPairedDevices);
                 if (pairedKeys.length > 0) {
-                    selectedDevice = savedPairedDevices[pairedKeys[0]];
+                    selectedDevice = savedPairedDevices[pairedKeys[pairedKeys.length - 1]];
                     const sdt = document.getElementById('selectedDeviceText');
                     if (sdt && selectedDevice) {
                         sdt.innerText = selectedDevice.name || selectedDevice.ip;
@@ -2303,9 +2244,7 @@
                 if (btnDisconnect) btnDisconnect.click();
             }
             if (ip) {
-                fetch(`http://127.0.0.1:8000/api/unpair_device?ip=${encodeURIComponent(ip)}&token=${encodeURIComponent(token)}`, {
-                    method: 'POST'
-                }).then(() => syncPairedDevicesFromBackend()).catch(() => {});
+                VcamCore.unpairDeviceRemote(ip, token).then(() => syncPairedDevicesFromBackend());
             }
         }
 
@@ -2385,106 +2324,40 @@
             }
         }
 
+        let isSmartConnecting = false;
+        let smartConnectSeq = 0;
         async function triggerSmartConnect(isAuto = false) {
-            const btn = document.getElementById('btnSmartConnect');
-            if (btn) {
-                btn.disabled = true;
-                btn.classList.add('opacity-70');
-            }
-            if (!isAuto) { showToast("Поиск и подключение устройства...", "active"); }
-
-            // 1. Попытка подключения по USB (ADB)
-            try {
-                let res = await fetch('http://127.0.0.1:8000/api/connect_adb', { method: 'POST', headers: { 'Accept': 'application/json' } });
-                let data = await res.json();
-                if (data.status === 'connected') {
-                    setConnected(true, 'usb');
-                    showToast("Подключено по USB (ADB)", "active");
-                    if (btn) { btn.disabled = false; btn.classList.remove('opacity-70'); }
-                    return;
-                }
-            } catch (e) { }
-
-            // 2. Попытка подключения по Wi-Fi (выбранное или сохраненное устройство)
-            let targetDev = selectedDevice;
-            if (!targetDev && availableDevices && availableDevices.length > 0) {
-                targetDev = availableDevices[0];
-                selectedDevice = targetDev;
-            }
-            if (!targetDev) {
-                const pairedKeys = Object.keys(savedPairedDevices);
-                if (pairedKeys.length > 0) {
-                    targetDev = savedPairedDevices[pairedKeys[0]];
-                }
-            }
-
-            let wifiErrorMsg = null;
-            if (targetDev && targetDev.ip) {
-                const ip = targetDev.ip;
-                let token = savedPairedDevices[ip] ? savedPairedDevices[ip].token : "";
-                let alreadyPaired = isDevicePaired(targetDev);
-
-                if (!alreadyPaired) {
-                    const modal = document.getElementById('pairingModal');
-                    if (modal) modal.classList.remove('hidden');
-                    try {
-                        let pairRes = await fetch(`http://127.0.0.1:8000/api/pair_device?ip=${ip}`, { method: 'POST' });
-                        let pairData = await pairRes.json();
-                        if (modal) modal.classList.add('hidden');
-                        if (pairData.status === 'paired' && pairData.auth_token) {
-                            token = pairData.auth_token;
-                            savedPairedDevices[ip] = { name: targetDev.name || ip, ip: ip, paired: true, token: token };
-                            localStorage.setItem('vcam_paired_list', JSON.stringify(savedPairedDevices));
-                            updateDevicesDropdownUI();
-                        } else {
-                            wifiErrorMsg = pairData.message || "Сопряжение отклонено на смартфоне";
-                        }
-                    } catch (e) {
-                        if (modal) modal.classList.add('hidden');
-                        wifiErrorMsg = "Не удалось запросить сопряжение с телефоном";
+            if (isAuto && isSmartConnecting) return;
+            const mySeq = ++smartConnectSeq;
+            isSmartConnecting = true;
+            await VcamCore.runSmartConnect({
+                isAuto: isAuto,
+                notify: showToast,
+                isStale: () => mySeq !== smartConnectSeq,
+                getState: () => ({
+                    selectedDevice: selectedDevice,
+                    availableDevices: availableDevices,
+                    savedPairedDevices: savedPairedDevices
+                }),
+                setSelectedDevice: (dev) => { selectedDevice = dev; },
+                refreshDevices: refreshDevicesList,
+                syncPairedDevices: syncPairedDevicesFromBackend,
+                onPairedUpdated: (map) => {
+                    savedPairedDevices = map;
+                    updateDevicesDropdownUI();
+                },
+                onConnected: (mode) => setConnected(true, mode),
+                onFinally: () => {
+                    if (mySeq === smartConnectSeq) {
+                        isSmartConnecting = false;
+                        return true;
                     }
+                    return false;
                 }
-
-                if (!wifiErrorMsg) {
-                    try {
-                        let res = await fetch('http://127.0.0.1:8000/api/connect', {
-                            method: 'POST', headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ ip: ip, auth_token: token || "" })
-                        });
-                        let data = await res.json();
-                        if (data.status === 'connected') {
-                            syncPairedDevicesFromBackend();
-                            setConnected(true, 'wifi');
-                            showToast(`Подключено по Wi-Fi: ${targetDev.name || ip}`, "active");
-                            if (btn) { btn.disabled = false; btn.classList.remove('opacity-70'); }
-                            return;
-                        } else if (data.status === 'unauthorized') {
-                            delete savedPairedDevices[ip];
-                            localStorage.setItem('vcam_paired_list', JSON.stringify(savedPairedDevices));
-                            updateDevicesDropdownUI();
-                            wifiErrorMsg = "Устройство отклонило токен. Подтвердите сопряжение на телефоне";
-                        } else {
-                            wifiErrorMsg = data.message || "Смартфон не ответил по Wi-Fi";
-                        }
-                    } catch (e) {
-                        wifiErrorMsg = "Ошибка сетевого запроса к телефону";
-                    }
-                }
-            }
-
-            if (btn) { btn.disabled = false; btn.classList.remove('opacity-70'); }
-            if (!isAuto) {
-                if (targetDev && targetDev.ip) {
-                    showToast(`Wi-Fi (${targetDev.name || targetDev.ip}): ${wifiErrorMsg || 'нет ответа'}. Убедитесь, что приложение открыто на телефоне`, "error");
-                } else {
-                    showToast("Смартфон не обнаружен в Wi-Fi сети. Запустите приложение на телефоне или подключите кабель USB", "error");
-                }
-            }
+            });
         }
 
         function setConnected(connected, mode = null) {
-            if (btnWifi) btnWifi.disabled = connected;
-            if (btnAdb) btnAdb.disabled = connected;
             if (btnDisconnect) btnDisconnect.disabled = !connected;
             const dict = translations[currentLang];
 
@@ -2559,62 +2432,6 @@
             }
         }
 
-        if (btnWifi) {
-            btnWifi.addEventListener('click', async () => {
-                const dict = translations[currentLang];
-                if (!selectedDevice) { alert(dict.selectDeviceWarn); return; }
-
-                const ip = selectedDevice.ip;
-                let token = savedPairedDevices[ip] ? savedPairedDevices[ip].token : "";
-                let alreadyPaired = isDevicePaired(selectedDevice);
-
-                if (!alreadyPaired) {
-                    const modal = document.getElementById('pairingModal');
-                    if (modal) modal.classList.remove('hidden');
-                    try {
-                        let pairRes = await fetch(`http://127.0.0.1:8000/api/pair_device?ip=${ip}`, { method: 'POST' });
-                        let pairData = await pairRes.json();
-                        if (modal) modal.classList.add('hidden');
-
-                        if (pairData.status === 'paired' && pairData.auth_token) {
-                            token = pairData.auth_token;
-                            savedPairedDevices[ip] = { name: selectedDevice.name, ip: ip, paired: true, token: token };
-                            localStorage.setItem('vcam_paired_list', JSON.stringify(savedPairedDevices));
-                            updateDevicesDropdownUI();
-                        } else {
-                            alert(pairData.message || "Подключение отклонено на смартфоне.");
-                            return;
-                        }
-                    } catch (e) {
-                        if (modal) modal.classList.add('hidden');
-                        alert(translations[currentLang].errServer); return;
-                    }
-                }
-
-                try {
-                    let res = await fetch('http://127.0.0.1:8000/api/connect', {
-                        method: 'POST', headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ ip: ip, auth_token: token || "" })
-                    });
-                    let data = await res.json();
-                    if (data.status === 'connected') { syncPairedDevicesFromBackend(); setConnected(true, 'wifi'); }
-                    else if (data.status === 'unauthorized') { forgetDevice(ip); alert("Авторизация сброшена."); }
-                    else alert(translations[currentLang].errWifi);
-                } catch (e) { alert(translations[currentLang].errServer); }
-            });
-        }
-
-        if (btnAdb) {
-            btnAdb.addEventListener('click', async () => {
-                try {
-                    let res = await fetch('http://127.0.0.1:8000/api/connect_adb', { method: 'POST', headers: { 'Accept': 'application/json' } });
-                    let data = await res.json();
-                    if (data.status === 'connected') setConnected(true, 'usb');
-                    else alert(data.message || translations[currentLang].errAdb);
-                } catch (e) { alert(translations[currentLang].errServer); }
-            });
-        }
-
         if (btnDisconnect) {
             btnDisconnect.addEventListener('click', async () => {
                 try { await fetch('http://127.0.0.1:8000/api/disconnect', { method: 'POST', headers: { 'Accept': 'application/json' } }); } catch (e) { }
@@ -2641,19 +2458,25 @@
             onPhoneSettingChanged();
         }
 
-        function selectPhoneFps(val, label) {
-            const opt60 = document.getElementById('optFps60');
-            if (val === "60" && opt60 && opt60.classList.contains('opacity-40')) return;
-            currentPhoneFps = parseInt(val);
+        function setPhoneFpsDisplay(fpsVal) {
+            currentPhoneFps = parseInt(fpsVal) || 30;
+            const valStr = String(currentPhoneFps);
             const lpf = document.getElementById('labelPhoneFps');
-            if (lpf) lpf.innerText = label;
+            if (lpf) lpf.innerText = `${valStr} FPS`;
             document.querySelectorAll('#dropdownPhoneFps .fps-item').forEach(item => {
                 const checkmark = item.querySelector('.checkmark');
                 if (checkmark) {
-                    if (item.getAttribute('data-val') === val) checkmark.classList.remove('hidden');
+                    if (item.getAttribute('data-val') === valStr) checkmark.classList.remove('hidden');
                     else checkmark.classList.add('hidden');
                 }
             });
+        }
+
+        function selectPhoneFps(val, label) {
+            const opt60 = document.getElementById('optFps60');
+            if (val === "60" && opt60 && opt60.classList.contains('opacity-40')) return;
+            preferredPhoneFps = parseInt(val);
+            setPhoneFpsDisplay(preferredPhoneFps);
             closeAllDropdowns();
             onPhoneSettingChanged();
             validateFpsAvailability();
@@ -2678,38 +2501,23 @@
         }
 
         function validateFpsAvailability() {
-            const is4k = currentPhoneRes === '4k';
-            const curUnit = String(window.currentCameraUnitId || '');
-            const isUltraWide = (curUnit === '50' || curUnit === '0.5x' || curUnit === 'lens_0.5x');
-            const isSensorFpsLimited = (isUltraWide || (window.activeMaxSensorFps !== undefined && window.activeMaxSensorFps <= 30));
-
-            const opt60 = document.getElementById('optFps60');
-            const fpsWarn = document.getElementById('fpsWarning');
-            const t = (typeof translations !== 'undefined' && translations[currentLang]) ? translations[currentLang] : (translations.ru || {});
-
-            if (is4k) {
-                if (opt60) { opt60.classList.add('opacity-40', 'cursor-not-allowed'); opt60.classList.remove('hover:bg-white/10', 'cursor-pointer'); }
-                if (currentPhoneFps === 60) selectPhoneFps('30', '30 FPS');
-                if (fpsWarn) {
-                    fpsWarn.innerText = t.fpsLimitWarn || "60 FPS недоступно для 4K";
-                    fpsWarn.className = "flex items-center gap-2 text-[10px] text-orange-400 bg-orange-400/10 p-2 rounded-lg border border-orange-400/20";
-                    fpsWarn.classList.remove('hidden');
-                }
-            } else if (isSensorFpsLimited) {
-                if (opt60) {
-                    opt60.classList.add('opacity-40', 'cursor-not-allowed');
-                    opt60.classList.remove('hover:bg-white/10', 'cursor-pointer');
-                }
-                if (currentPhoneFps === 60) selectPhoneFps('30', '30 FPS');
-                if (fpsWarn) {
-                    fpsWarn.innerText = "Максимум для этого сенсора: 30 FPS";
-                    fpsWarn.className = "flex items-center gap-2 text-[10px] text-orange-400 bg-orange-400/10 p-2 rounded-lg border border-orange-400/20";
-                    fpsWarn.classList.remove('hidden');
-                }
-            } else {
-                if (opt60) { opt60.classList.remove('opacity-40', 'cursor-not-allowed'); opt60.classList.add('hover:bg-white/10', 'cursor-pointer'); }
-                if (fpsWarn) { fpsWarn.classList.add('hidden'); }
-            }
+            VcamCore.applyFpsAvailability({
+                currentPhoneRes: currentPhoneRes,
+                currentCameraUnitId: window.currentCameraUnitId,
+                activeMaxSensorFps: window.activeMaxSensorFps,
+                currentPhoneFps: currentPhoneFps,
+                preferredPhoneFps: preferredPhoneFps,
+                setPhoneFpsDisplay: setPhoneFpsDisplay,
+                isRestoringSettings: isRestoringSettings,
+                activeConnectionMode: activeConnectionMode,
+                lastPhoneReportedFps: window.lastPhoneReportedFps,
+                onSyncNeeded: onPhoneSettingChanged,
+                lang: currentLang,
+                hoverClass: 'hover:bg-white/10',
+                warnClass4k: 'flex items-center gap-2 text-[10px] text-orange-400 bg-orange-400/10 p-2 rounded-lg border border-orange-400/20',
+                warnClassName: 'flex items-center gap-2 text-[10px] text-orange-400 bg-orange-400/10 p-2 rounded-lg border border-orange-400/20',
+                warnFlex: false
+            });
         }
 
         let bitrateDebounceTimer = null;
@@ -2724,7 +2532,8 @@
             if (isRestoringSettings) return;
             validateFpsAvailability();
             const pb = document.getElementById('phoneBitrate');
-            const payload = { resolution: currentPhoneRes, fps: currentPhoneFps, codec: 'h265', bitrate: pb ? parseInt(pb.value) * 1000000 : 5500000 };
+            const effectiveTargetFps = (currentPhoneRes === '4k') ? 30 : preferredPhoneFps;
+            const payload = { resolution: currentPhoneRes, fps: effectiveTargetFps, codec: 'h265', bitrate: pb ? parseInt(pb.value) * 1000000 : 5500000 };
             updateSettingsLive();
             if (activeConnectionMode === 'none') return;
             const statusLabel = document.getElementById('phoneApplyStatus');
@@ -2797,7 +2606,7 @@
         function setOrientation(vertical) {
             isVertical = vertical;
             updateOrientationUI();
-            fetch(`http://127.0.0.1:8000/api/orientation?mode=${isVertical ? "vertical" : "horizontal"}`).catch(() => { });
+            VcamCore.postApi(`/api/orientation?mode=${isVertical ? "vertical" : "horizontal"}`);
             updateSettingsLive();
         }
 
@@ -2818,7 +2627,7 @@
         function setAspectRatio(mode, save = true) {
             currentAspectRatioMode = parseInt(mode) || 0;
             updateAspectRatioUI();
-            fetch(`http://127.0.0.1:8000/api/aspect_ratio?mode=${currentAspectRatioMode}`).catch(() => { });
+            VcamCore.postApi(`/api/aspect_ratio?mode=${currentAspectRatioMode}`);
             if (save) updateSettingsLive();
         }
 
@@ -3047,14 +2856,14 @@
         function onVolumeChange(val) {
             const vav = document.getElementById('valAudioVolume');
             if (vav) vav.innerText = val + "%";
-            fetch('http://127.0.0.1:8000/api/audio_volume?val=' + (val / 100.0)).catch(() => { });
+            VcamCore.postApi('/api/audio_volume?val=' + (val / 100.0));
             triggerAutoSave();
         }
 
         function onAudioDelayChange(val) {
             const el = document.getElementById('valAudioDelay');
             if (el) el.innerText = val + " ms";
-            fetch(`http://127.0.0.1:8000/api/audio_delay?val=${val}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_delay?val=${val}`);
             triggerAutoSave();
         }
 
@@ -3068,7 +2877,7 @@
 
         function onNoiseGateToggle(enabled) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/audio_noisegate?enabled=${enabled}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_noisegate?enabled=${enabled}`);
             triggerAutoSave();
             showToast(enabled ? "Noise Gate: Включен" : "Noise Gate: Выключен", enabled ? "active" : "mute");
         }
@@ -3077,27 +2886,27 @@
             const el = document.getElementById('valNoiseGateThresh');
             if (el) el.innerText = `${dbVal} dB`;
             const lin = Math.pow(10, parseFloat(dbVal) / 20.0);
-            fetch(`http://127.0.0.1:8000/api/audio_noisegate?threshold=${lin.toFixed(5)}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_noisegate?threshold=${lin.toFixed(5)}`);
             triggerAutoSave();
         }
 
         function onAiNoiseToggle(checked) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/audio_ai_noise?enabled=${checked}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_ai_noise?enabled=${checked}`);
             triggerAutoSave();
             showToast(checked ? "RNNoise AI: Active" : "RNNoise AI: Off", checked ? "active" : "mute");
         }
 
         function onAgcToggle(checked) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/audio_agc?enabled=${checked}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_agc?enabled=${checked}`);
             triggerAutoSave();
             showToast(checked ? "AGC Leveler: Active" : "AGC: Off", checked ? "active" : "mute");
         }
 
         function onDeclickerToggle(checked) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/audio_declicker?enabled=${checked}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_declicker?enabled=${checked}`);
             triggerAutoSave();
             showToast(checked ? "Switch De-Clicker: Active" : "De-Clicker: Off", checked ? "active" : "mute");
         }
@@ -3113,7 +2922,7 @@
             if (vl) vl.innerText = (low > 0 ? '+' : '') + low + ' dB';
             if (vm) vm.innerText = (mid > 0 ? '+' : '') + mid + ' dB';
             if (vh) vh.innerText = (high > 0 ? '+' : '') + high + ' dB';
-            fetch(`http://127.0.0.1:8000/api/audio_eq?low=${low}&mid=${mid}&high=${high}`).catch(() => { });
+            VcamCore.postApi(`/api/audio_eq?low=${low}&mid=${mid}&high=${high}`);
             triggerAutoSave();
         }
 
@@ -3134,8 +2943,8 @@
             clearTimeout(opticsDebounceTimer);
             if (isRestoringSettings) return;
             opticsDebounceTimer = setTimeout(() => {
-                fetch(`http://127.0.0.1:8000/api/phone/zoom?ratio=${val}`).catch(() => { });
-                fetch(`http://127.0.0.1:8000/api/optics/zoom?zoom=${Math.min(num, 3.0)}`).catch(() => { });
+                VcamCore.postApi(`/api/phone/zoom?ratio=${val}`);
+                VcamCore.postApi(`/api/optics/zoom?zoom=${Math.min(num, 3.0)}`);
                 updateSettingsLive();
             }, 35);
         }
@@ -3186,7 +2995,7 @@
             clearTimeout(opticsDebounceTimer);
             if (isRestoringSettings) return;
             opticsDebounceTimer = setTimeout(() => {
-                fetch(`http://127.0.0.1:8000/api/optics/color?brightness=${b}&contrast=${c}&saturation=${s}&temp=${t}&preset=${currentLutPreset}`).catch(() => { });
+                VcamCore.postApi(`/api/optics/color?brightness=${b}&contrast=${c}&saturation=${s}&temp=${t}&preset=${currentLutPreset}`);
                 updateSettingsLive();
             }, 50);
         }
@@ -3232,40 +3041,7 @@
         }
 
         function isCameraUnitMatching(curId, uid) {
-            if (!curId || !uid) return false;
-            const c = String(curId).toLowerCase().trim();
-            const u = String(uid).toLowerCase().trim();
-            if (c === u) return true;
-            
-            const isMainC = (c === '0' || c === '1x' || c === 'lens_1x' || c === '56');
-            const isMainU = (u === '0' || u === '1x' || u === 'lens_1x' || u === '56');
-            if (isMainC && isMainU) return true;
-            
-            const isWideC = (c === '0.5x' || c === 'lens_0.5x' || c === '50' || c === '58' || c === '.5');
-            const isWideU = (u === '0.5x' || u === 'lens_0.5x' || u === '50' || u === '58' || u === '.5');
-            if (isWideC && isWideU) return true;
-            
-            const isTele2C = (c === '2x' || c === 'lens_2x');
-            const isTele2U = (u === '2x' || u === 'lens_2x');
-            if (isTele2C && isTele2U) return true;
-            
-            const isTele3C = (c === '3x' || c === 'lens_3x' || c === '52');
-            const isTele3U = (u === '3x' || u === 'lens_3x' || u === '52');
-            if (isTele3C && isTele3U) return true;
-            
-            const isTele5C = (c === '5x' || c === 'lens_5x');
-            const isTele5U = (u === '5x' || u === 'lens_5x');
-            if (isTele5C && isTele5U) return true;
-            
-            const isMacroC = (c === 'macro' || c === 'lens_macro' || c === '54' || c === 'm');
-            const isMacroU = (u === 'macro' || u === 'lens_macro' || u === '54' || u === 'm');
-            if (isMacroC && isMacroU) return true;
-            
-            const isFrontC = (c === '1' || c === 'front' || c === 'f');
-            const isFrontU = (u === '1' || u === 'front' || u === 'f');
-            if (isFrontC && isFrontU) return true;
-            
-            return false;
+            return VcamCore.isCameraUnitMatching(curId, uid);
         }
 
         function updateCameraUnitsHighlight(activeId) {
@@ -3304,27 +3080,7 @@
             const previewContainer = document.getElementById('previewLensSelector');
             if (!container) return;
 
-            // Дедупликация камер по ID
-            const seenIds = new Set();
-            const uniqueUnits = [];
-            for (const u of units) {
-                const normId = String(u.id);
-                if (!seenIds.has(normId)) {
-                    seenIds.add(normId);
-                    uniqueUnits.push(u);
-                }
-            }
-
-            // Filter strictly physical modules: 0.5x Ultra-Wide, 1.0x Main, Macro, Front (no intermediate digital zoom steps)
-            const physicalOnlyUnits = uniqueUnits.filter(u => {
-                const uid = String(u.id).toLowerCase();
-                const utype = String(u.type || '').toLowerCase();
-                // Exclude digital zoom units (2x, 3x, 5x, 10x) but preserve 0.5x Ultra-Wide
-                if (uid === '2x' || uid === 'lens_2x' || uid === '3x' || uid === 'lens_3x' ||
-                    uid === '5x' || uid === 'lens_5x' || uid === '10x' || uid === 'lens_10x') return false;
-                if (utype === 'tele') return false;
-                return true;
-            });
+            const physicalOnlyUnits = VcamCore.filterPhysicalCameraUnits(units);
 
             const unitsKey = physicalOnlyUnits.map(u => `${u.id}:${u.name}:${u.has_ois}:${u.type}`).join('|');
 
@@ -3505,7 +3261,7 @@
             }
 
             if (isRestoringSettings || activeConnectionMode === 'none') return;
-            fetch(`http://127.0.0.1:8000/api/phone/lens?lens=${lens}`).catch(() => { });
+            VcamCore.postApi(`/api/phone/lens?lens=${encodeURIComponent(lens)}`);
             showToast(`Оптика сенсора: ${lens}`, "active");
         }
 
@@ -3803,6 +3559,12 @@
                         phoneMaxFps = s.max_fps;
                         window.activeMaxSensorFps = s.max_fps;
                     }
+                    if (s.current_fps !== undefined) {
+                        window.lastPhoneReportedFps = s.current_fps;
+                    }
+                    if (s.current_camera_unit !== undefined) {
+                        window.currentCameraUnitId = String(s.current_camera_unit);
+                    }
                     if (s.camera) {
                         phoneCurrentCamera = s.camera;
                     }
@@ -3950,11 +3712,13 @@
             const ctt = document.getElementById('closeToTrayToggle');
             const sc = document.getElementById('showConsoleToggle');
             const sww = document.getElementById('startWithWindowsToggle');
+            const stcp = document.getElementById('strictTcpAuthToggle');
             const closeToTray = ctt ? ctt.checked : true;
             const showConsole = sc ? sc.checked : false;
             const startWithWindows = sww ? sww.checked : false;
+            const allowLegacyTcp = stcp ? !stcp.checked : true;
             try {
-                await fetch(`http://127.0.0.1:8000/api/app_settings?close_to_tray=${closeToTray}&show_console=${showConsole}&show_hud_stats=${isHudStatsVisible}&start_with_windows=${startWithWindows}`, { method: 'POST' });
+                await fetch(`http://127.0.0.1:8000/api/app_settings?close_to_tray=${closeToTray}&show_console=${showConsole}&show_hud_stats=${isHudStatsVisible}&start_with_windows=${startWithWindows}&allow_legacy_tcp=${allowLegacyTcp}`, { method: 'POST' });
             } catch (_) { }
             updateSettingsLive();
         }
@@ -3972,13 +3736,13 @@
 
         function onMirrorToggle(checked) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/mirror?enabled=${checked}`).catch(() => { });
+            VcamCore.postApi(`/api/mirror?enabled=${checked}`);
             triggerAutoSave();
         }
 
         function onFlip180Toggle(checked) {
             if (isRestoringSettings) return;
-            fetch(`http://127.0.0.1:8000/api/flip180?enabled=${checked}`).catch(() => { });
+            VcamCore.postApi(`/api/flip180?enabled=${checked}`);
             triggerAutoSave();
         }
 
@@ -4011,7 +3775,7 @@
                 ui_skin: skinSelect ? skinSelect.value : 'index2.html',
                 last_connection_mode: activeConnectionMode !== 'none' ? activeConnectionMode : savedConnectionMode,
                 phone_resolution: currentPhoneRes,
-                phone_fps: currentPhoneFps,
+                phone_fps: preferredPhoneFps,
                 phone_codec: 'h265',
                 phone_bitrate: pb ? (parseInt(pb.value) || 10) : 10,
                 is_vertical: isVertical,
@@ -4037,6 +3801,7 @@
                 show_console: sc ? sc.checked : false,
                 show_hud_stats: isHudStatsVisible,
                 auto_check_updates: document.getElementById('autoCheckUpdatesToggle') ? document.getElementById('autoCheckUpdatesToggle').checked : true,
+                allow_legacy_tcp: document.getElementById('strictTcpAuthToggle') ? !document.getElementById('strictTcpAuthToggle').checked : true,
                 troll_fps_5: document.getElementById('toggle5Fps') ? document.getElementById('toggle5Fps').checked : false,
                 troll_pixelate: document.getElementById('sliderPixelate') ? getBlockSizeFromStep(document.getElementById('sliderPixelate').value) : 1,
                 troll_glitch: document.getElementById('toggleGlitch') ? document.getElementById('toggleGlitch').checked : false,
@@ -4113,6 +3878,9 @@
             try {
                 let tRes = await fetch('http://127.0.0.1:8000/api/telemetry');
                 let t = await tRes.json();
+                if (t) {
+                    VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
+                }
                 if (t && t.streaming) {
                     setConnected(true, t.mode || 'wifi');
                 }
@@ -4176,6 +3944,10 @@
                 if (s.auto_check_updates !== undefined) {
                     const acu = document.getElementById('autoCheckUpdatesToggle');
                     if (acu) acu.checked = !!s.auto_check_updates;
+                }
+                if (s.allow_legacy_tcp !== undefined) {
+                    const stcp = document.getElementById('strictTcpAuthToggle');
+                    if (stcp) stcp.checked = !s.allow_legacy_tcp;
                 }
                 if (s.noise_gate !== undefined) {
                     const ng = document.getElementById('noiseGateToggle');
@@ -4242,16 +4014,8 @@
                     });
                 }
                 if (s.phone_fps !== undefined) {
-                    currentPhoneFps = parseInt(s.phone_fps);
-                    const lpf = document.getElementById('labelPhoneFps');
-                    if (lpf) lpf.innerText = `${s.phone_fps} FPS`;
-                    document.querySelectorAll('#dropdownPhoneFps .fps-item').forEach(item => {
-                        const checkmark = item.querySelector('.checkmark');
-                        if (checkmark) {
-                            if (item.getAttribute('data-val') === s.phone_fps.toString()) checkmark.classList.remove('hidden');
-                            else checkmark.classList.add('hidden');
-                        }
-                    });
+                    preferredPhoneFps = parseInt(s.phone_fps);
+                    setPhoneFpsDisplay(preferredPhoneFps);
                 }
 
                 let targetBitrate = 10;
@@ -4729,9 +4493,11 @@
             updateOrientationUI();
             updateAspectRatioUI();
             checkUpdateStatusOnStartup();
+            refreshDevicesList();
 
             // Агрессивный фоновый авто-коннект при запуске интерфейса
-            setTimeout(() => {
+            setTimeout(async () => {
+                await Promise.allSettled([refreshDevicesList(), syncPairedDevicesFromBackend()]);
                 const liveControls = document.getElementById('liveStreamControls');
                 if (liveControls && liveControls.classList.contains('hidden')) {
                     triggerSmartConnect(true);

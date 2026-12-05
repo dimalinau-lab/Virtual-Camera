@@ -14,6 +14,7 @@
 #include <ksmedia.h>
 
 #include "mf_shared_mem.hpp"
+#include "vcam_idle_card.hpp"
 
 // Standard DirectShow I420 subtype GUID: {30323449-0000-0010-8000-00AA00389B71}
 inline constexpr GUID MEDIASUBTYPE_I420_VCAM =
@@ -1216,7 +1217,7 @@ inline void DShowPin::StreamingLoop() {
                     }
 
                     if (m_selectedSubtype == MEDIASUBTYPE_NV12) {
-                        if (!frameCopied) {
+                        if (!frameCopied && !VcamIdleCardRenderer::instance().copyNv12(pDst, static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height))) {
                             memset(pDst, 0x10, (size_t)m_width * m_height);
                             memset(pDst + (size_t)m_width * m_height, 0x80, (size_t)m_width * m_height / 2);
                         }
@@ -1226,7 +1227,7 @@ inline void DShowPin::StreamingLoop() {
                             const uint8_t* pSrcY = localNv12Scratch.data();
                             const uint8_t* pSrcUV = pSrcY + ((size_t)m_width * m_height);
                             ConvertNV12toI420(pSrcY, pSrcUV, pDst, m_width, m_height);
-                        } else {
+                        } else if (!VcamIdleCardRenderer::instance().copyI420(pDst, static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height))) {
                             memset(pDst, 0x10, (size_t)m_width * m_height);
                             memset(pDst + (size_t)m_width * m_height, 0x80, (size_t)m_width * m_height / 2);
                         }
@@ -1236,7 +1237,7 @@ inline void DShowPin::StreamingLoop() {
                             const uint8_t* pSrcY = localNv12Scratch.data();
                             const uint8_t* pSrcUV = pSrcY + ((size_t)m_width * m_height);
                             ConvertNV12toRGB24(pSrcY, pSrcUV, pDst, m_width, m_height);
-                        } else {
+                        } else if (!VcamIdleCardRenderer::instance().copyRgb24BottomUp(pDst, static_cast<uint32_t>(m_width), static_cast<uint32_t>(m_height))) {
                             memset(pDst, 0x00, rgbSize);
                         }
                         pSample->SetActualDataLength((long)rgbSize);

@@ -1,4 +1,5 @@
 #include "virtual_camera.hpp"
+#include "vcam_idle_card.hpp"
 
 // =============================================================
 // VirtualCamMediaStream
@@ -14,25 +15,42 @@ VirtualCamMediaStream::~VirtualCamMediaStream() {
 
 bool VirtualCamMediaStream::openSharedMemory() {
     if (m_pSharedBuffer) return true;
-    m_hSharedMem = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, MF_VCAM_MEM_NAME);
-    if (m_hSharedMem) {
-        m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-        if (m_pSharedBuffer) {
-            m_isWritableView = true;
-        } else {
-            CloseHandle(m_hSharedMem);
-            m_hSharedMem = nullptr;
-        }
+
+    const char* rawName = MF_VCAM_MEM_NAME; // "Local\\MFVirtualCam_SharedMemory"
+    const char* rawEvent = MF_VCAM_EVENT_NAME;
+    char sessionMemName[128] = {};
+    char sessionEventName[128] = {};
+    DWORD activeSess = WTSGetActiveConsoleSessionId();
+    if (activeSess != 0xFFFFFFFF) {
+        snprintf(sessionMemName, sizeof(sessionMemName), "Session\\%lu\\MFVirtualCam_SharedMemory", static_cast<unsigned long>(activeSess));
+        snprintf(sessionEventName, sizeof(sessionEventName), "Session\\%lu\\MFVirtualCam_FrameEvent", static_cast<unsigned long>(activeSess));
     }
-    if (!m_pSharedBuffer) {
-        m_hSharedMem = OpenFileMappingA(FILE_MAP_READ, FALSE, MF_VCAM_MEM_NAME);
+
+    auto tryOpenMap = [&](DWORD access, bool writable) {
+        if (m_pSharedBuffer) return;
+        m_hSharedMem = OpenFileMappingA(access, FALSE, rawName);
+        if (!m_hSharedMem && sessionMemName[0]) {
+            m_hSharedMem = OpenFileMappingA(access, FALSE, sessionMemName);
+        }
         if (m_hSharedMem) {
-            m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_READ, 0, 0, 0);
-            m_isWritableView = false;
+            m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, access, 0, 0, 0);
+            if (m_pSharedBuffer) {
+                m_isWritableView = writable;
+            } else {
+                CloseHandle(m_hSharedMem);
+                m_hSharedMem = nullptr;
+            }
         }
-    }
+    };
+
+    tryOpenMap(FILE_MAP_ALL_ACCESS, true);
+    tryOpenMap(FILE_MAP_READ, false);
+
     if (!m_hFrameEvent) {
-        m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, MF_VCAM_EVENT_NAME);
+        m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, rawEvent);
+        if (!m_hFrameEvent && sessionEventName[0]) {
+            m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, sessionEventName);
+        }
     }
     return m_pSharedBuffer != nullptr;
 }
@@ -191,15 +209,10 @@ STDMETHODIMP VirtualCamMediaStream::RequestSample(IUnknown* pToken) {
         }
 
         if (!frameCopied) {
-            memset(pDst, 0x18, (size_t)targetW * targetH);
-            uint32_t barYStart = (targetH > 30) ? (targetH / 2 - 12) : 0;
-            uint32_t barYEnd = (targetH > 30) ? (targetH / 2 + 12) : targetH;
-            uint32_t barXStart = targetW / 4;
-            uint32_t barXEnd = targetW * 3 / 4;
-            for (uint32_t y = barYStart; y < barYEnd; ++y) {
-                memset(pDst + y * targetW + barXStart, 0x85, barXEnd - barXStart);
+            if (!VcamIdleCardRenderer::instance().copyNv12(pDst, targetW, targetH)) {
+                memset(pDst, 0x10, (size_t)targetW * targetH);
+                memset(pDst + (size_t)targetW * targetH, 0x80, (size_t)targetW * targetH / 2);
             }
-            memset(pDst + (size_t)targetW * targetH, 0x80, (size_t)targetW * targetH / 2);
         }
 
         pBuffer->Unlock();

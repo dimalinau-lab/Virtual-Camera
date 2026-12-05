@@ -111,7 +111,12 @@ const translations = {
         updateFileSizeLabel: "Size:",
         updateDownloading: "Downloading update...",
         updateWarningNoClose: "Please do not close the app. Update in progress.",
-        retryBtn: "Retry"
+        retryBtn: "Retry",
+        strictTcpTitle: "Strict Wi-Fi Stream Auth",
+        strictTcpDesc: "Require pairing token on TCP video/audio ports (disable legacy fallback)",
+        win11VcamTitle: "Virtual Camera Driver",
+        win11VcamActive: "Win11 FrameServer + DirectShow Active",
+        win11VcamFallback: "DirectShow Active (Win10 Fallback)"
     },
     ru: {
         tabCamera: "Стрим", tabStudio: "Студия & AI", tabAudio: "Аудио", tabSettings: "Общие", tabTroll: "Приколы",
@@ -222,7 +227,12 @@ const translations = {
         updateFileSizeLabel: "Размер:",
         updateDownloading: "Загрузка обновления...",
         updateWarningNoClose: "Пожалуйста, не закрывайте приложение. Выполняется замена файлов.",
-        retryBtn: "Повторить"
+        retryBtn: "Повторить",
+        strictTcpTitle: "Строгая авторизация Wi-Fi потока",
+        strictTcpDesc: "Требовать токен сопряжения для TCP видео/аудио (без legacy-совместимости)",
+        win11VcamTitle: "Драйвер виртуальной камеры",
+        win11VcamActive: "Win11 FrameServer + DirectShow активны",
+        win11VcamFallback: "DirectShow активен (Win10 Fallback)"
     },
     uk: {
         tabCamera: "Стрім", tabStudio: "Студія & AI", tabAudio: "Аудіо", tabSettings: "Загальні", tabTroll: "Приколи",
@@ -332,7 +342,12 @@ const translations = {
         updateFileSizeLabel: "Розмір:",
         updateDownloading: "Завантаження оновлення...",
         updateWarningNoClose: "Будь ласка, не закривайте програму. Триває заміна файлів.",
-        retryBtn: "Повторити"
+        retryBtn: "Повторити",
+        strictTcpTitle: "Сувора авторизація Wi-Fi потоку",
+        strictTcpDesc: "Вимагати токен сполучення для TCP відео/аудіо (без legacy-сумісності)",
+        win11VcamTitle: "Драйвер віртуальної камери",
+        win11VcamActive: "Win11 FrameServer + DirectShow активні",
+        win11VcamFallback: "DirectShow активний (Win10 Fallback)"
     }
 };
 

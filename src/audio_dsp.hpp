@@ -2,8 +2,10 @@
 
 #include <cmath>
 #include <vector>
+#include <deque>
 #include <algorithm>
 #include <cstdint>
+#include "rnnoise.h"
 
 // Студийный биквадратный фильтр (Robert Bristow-Johnson Audio EQ Cookbook)
 class BiquadFilter {
@@ -112,7 +114,22 @@ public:
         updateEq();
         m_walkieHp.setHighPass(m_sampleRate, 380.0f);
         m_walkieLp.setLowPass(m_sampleRate, 3100.0f);
+        m_rnnoise = rnnoise_create(nullptr);
+        m_rnFrameSize = static_cast<size_t>(rnnoise_get_frame_size());
+        if (m_rnFrameSize == 0) m_rnFrameSize = 480;
+        m_rnInFrame.assign(m_rnFrameSize, 0.0f);
+        m_rnOutFrame.assign(m_rnFrameSize, 0.0f);
     }
+
+    ~AudioDSPProcessor() {
+        if (m_rnnoise) {
+            rnnoise_destroy(m_rnnoise);
+            m_rnnoise = nullptr;
+        }
+    }
+
+    AudioDSPProcessor(const AudioDSPProcessor&) = delete;
+    AudioDSPProcessor& operator=(const AudioDSPProcessor&) = delete;
 
     void setTrollEffects(bool gsmVoice, bool walkieTalkie, bool robotVoice) {
         m_trollGsmVoice = gsmVoice;
@@ -144,6 +161,11 @@ public:
     }
 
     void setAiNoiseSuppression(bool enabled, float strength = 1.0f) {
+        if (m_aiNoiseEnabled && !enabled) {
+            m_rnInPos = 0;
+            m_rnOutQueue.clear();
+            m_rnOrigQueue.clear();
+        }
         m_aiNoiseEnabled = enabled;
         m_noiseStrength = (std::clamp)(strength, 0.0f, 1.0f);
     }
@@ -172,30 +194,31 @@ public:
             }
         }
 
-        // 2. Спектрально-адаптивное шумоподавление фонового шума кулеров и помещения
-        if (m_aiNoiseEnabled) {
-            const float alphaNoise = 0.999f;
+        // 2. Нейросетевое шумоподавление RNNoise (48 kHz, фреймы по 480 сэмплов)
+        if (m_aiNoiseEnabled && m_rnnoise && m_noiseStrength > 0.001f) {
             for (size_t i = 0; i < count; ++i) {
                 float s = samples[i];
-                float absVal = std::abs(s);
+                m_rnOrigQueue.push_back(s);
+                m_rnInFrame[m_rnInPos++] = s * 32768.0f;
 
-                // Оценка огибающей фонового шума
-                if (absVal < m_noiseFloor * 1.5f || absVal < 0.010f) {
-                    m_noiseFloor = alphaNoise * m_noiseFloor + (1.0f - alphaNoise) * absVal;
+                if (m_rnInPos >= m_rnFrameSize) {
+                    rnnoise_process_frame(m_rnnoise, m_rnOutFrame.data(), m_rnInFrame.data());
+                    for (size_t k = 0; k < m_rnFrameSize; ++k) {
+                        float orig = m_rnOrigQueue.front();
+                        m_rnOrigQueue.pop_front();
+                        float denoised = m_rnOutFrame[k] / 32768.0f;
+                        float blended = orig * (1.0f - m_noiseStrength) + denoised * m_noiseStrength;
+                        m_rnOutQueue.push_back((std::clamp)(blended, -1.0f, 1.0f));
+                    }
+                    m_rnInPos = 0;
                 }
+            }
 
-                // Плавное отслеживание огибающей звука без искажения полупериодов синусоиды
-                float envAlpha = (absVal > m_smoothSuppress) ? 0.92f : 0.9995f;
-                m_smoothSuppress = envAlpha * m_smoothSuppress + (1.0f - envAlpha) * absVal;
-
-                // Плавный экспандер шума
-                float snr = m_smoothSuppress / (m_noiseFloor + 1e-4f);
-                float suppressionGain = 1.0f;
-                if (snr < 3.0f) {
-                    float ratio = (std::max)(0.0f, (snr - 1.0f) / 2.0f);
-                    suppressionGain = (std::clamp)(std::pow(ratio, 1.5f), 0.0f, 1.0f);
+            if (m_rnOutQueue.size() >= count) {
+                for (size_t i = 0; i < count; ++i) {
+                    samples[i] = m_rnOutQueue.front();
+                    m_rnOutQueue.pop_front();
                 }
-                samples[i] = s * suppressionGain;
             }
         }
 
@@ -387,11 +410,16 @@ private:
     float m_targetGain = 1.0f;
     float m_currentAgcGain = 1.0f;
 
-    // AI Noise Suppression
+    // AI Noise Suppression (RNNoise)
     bool m_aiNoiseEnabled = true;
     float m_noiseStrength = 1.0f;
-    float m_noiseFloor = 0.005f;
-    float m_smoothSuppress = 1.0f;
+    DenoiseState* m_rnnoise = nullptr;
+    size_t m_rnFrameSize = 480;
+    std::vector<float> m_rnInFrame;
+    std::vector<float> m_rnOutFrame;
+    size_t m_rnInPos = 0;
+    std::deque<float> m_rnOutQueue;
+    std::deque<float> m_rnOrigQueue;
 
     // De-clicker
     bool m_declickerEnabled = true;

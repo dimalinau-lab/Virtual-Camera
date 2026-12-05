@@ -60,12 +60,43 @@ jobs:
         run: |
           cmake --build build --config Release
 
+      - name: Run Unit Tests (CTest)
+        run: |
+          ctest --test-dir build --output-on-failure -C Release
+
+      - name: Build Android Companion APK (from Virtual-Camera-Android)
+        uses: actions/setup-java@v4
+        continue-on-error: true
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Assemble Android APK
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $tag = "${{ github.ref_name }}"
+          if (-not $tag -or $tag -notmatch '^v\d') { $tag = "v3.2.0" }
+          $version = $tag -replace '^v',''
+          if (-not (Test-Path "android\gradlew.bat")) {
+              git clone --depth 1 https://github.com/dimalinau-lab/Virtual-Camera-Android.git android
+          }
+          if (Test-Path "android\gradlew.bat") {
+              Push-Location android
+              .\gradlew.bat testDebugUnitTest assembleRelease
+              Pop-Location
+              $apk = "android\app\build\outputs\apk\release\app-release.apk"
+              if (Test-Path $apk) {
+                  Copy-Item $apk "VirtualCam-v$version.apk" -Force
+              }
+          }
+
       - name: Package Assets & Calculate Checksums
         shell: pwsh
         run: |
           $tag = "${{ github.ref_name }}"
           if (-not $tag -or $tag -notmatch '^v\d') {
-              $tag = "v3.1.0"
+              $tag = "v3.2.0"
           }
           $version = $tag -replace '^v',''
           Write-Host "Packaging version: $version (Tag: $tag)"

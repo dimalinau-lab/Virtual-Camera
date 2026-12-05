@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(VirtualCamNative CXX)
+project(VirtualCamNative C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -21,19 +21,27 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 
-set(FFMPEG_ROOT "D:/ffmpeg-master-latest-win64-gpl-shared" CACHE PATH "FFmpeg directory")
+if(DEFINED ENV{FFMPEG_ROOT} AND NOT DEFINED FFMPEG_ROOT)
+    set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}" CACHE PATH "FFmpeg directory")
+else()
+    set(FFMPEG_ROOT "D:/ffmpeg-master-latest-win64-gpl-shared" CACHE PATH "FFmpeg directory")
+endif()
 
 include(FetchContent)
 
 # 1. Microsoft Edge WebView2 SDK
-FetchContent_Declare(
-    webview2_sdk
-    URL "https://globalcdn.nuget.org/packages/microsoft.web.webview2.1.0.2592.51.nupkg"
-    DOWNLOAD_NO_EXTRACT FALSE
-    TLS_VERIFY OFF
-    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-)
-FetchContent_MakeAvailable(webview2_sdk)
+if(EXISTS "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src/build/native/include/WebView2.h")
+    set(webview2_sdk_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src")
+else()
+    FetchContent_Declare(
+        webview2_sdk
+        URL "https://globalcdn.nuget.org/packages/microsoft.web.webview2.1.0.2592.51.nupkg"
+        DOWNLOAD_NO_EXTRACT FALSE
+        TLS_VERIFY ON
+        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    )
+    FetchContent_MakeAvailable(webview2_sdk)
+endif()
 
 set(WEBVIEW2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
 set(WEBVIEW2_LIB_PATH    "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Loader.dll.lib")
@@ -41,9 +49,29 @@ set(WEBVIEW2_LOADER_DLL  "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Lo
 
 include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/src
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
     ${FFMPEG_ROOT}/include
     ${WEBVIEW2_INCLUDE_DIR}
 )
+
+# 0. Xiph RNNoise (BSD-3-Clause) - нейросетевое шумоподавление 48 кГц
+add_library(rnnoise STATIC
+    third_party/rnnoise/src/celt_lpc.c
+    third_party/rnnoise/src/denoise.c
+    third_party/rnnoise/src/kiss_fft.c
+    third_party/rnnoise/src/pitch.c
+    third_party/rnnoise/src/rnn.c
+    third_party/rnnoise/src/rnn_data.c
+    third_party/rnnoise/src/rnn_reader.c
+)
+target_include_directories(rnnoise PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/src
+)
+target_compile_definitions(rnnoise PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+if(MSVC)
+    target_compile_options(rnnoise PRIVATE /W0)
+endif()
 
 link_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/redist/msvc_lib
@@ -56,6 +84,7 @@ add_library(NativeMFVirtualCam SHARED
     src/virtual_camera.cpp
     src/virtual_camera.hpp
     src/dshow_cam.hpp
+    src/vcam_idle_card.hpp
     src/virtual_audio.hpp
     src/mf_shared_mem.hpp
 )
@@ -67,6 +96,7 @@ target_link_libraries(NativeMFVirtualCam PRIVATE
     mfcore
     ole32
     advapi32
+    gdi32
     shlwapi
     strmiids
 )
@@ -90,6 +120,12 @@ add_executable(VirtualCamNative
     src/mf_shared_mem.hpp
     src/d3d11_optics_pipeline.hpp
     src/d3d11_optics_pipeline.cpp
+    src/adb_helper.hpp
+    src/adb_helper.cpp
+    src/driver_registrar.hpp
+    src/win11_vcam.hpp
+    src/update_manager.hpp
+    src/update_manager.cpp
 )
 
 target_link_libraries(VirtualCamNative PRIVATE
@@ -108,16 +144,34 @@ target_link_libraries(VirtualCamNative PRIVATE
     dxgi
     d3dcompiler
     winhttp
+    bcrypt
     iphlpapi
+    rnnoise
     OpenMP::OpenMP_CXX
 )
 
 set_target_properties(VirtualCamNative PROPERTIES OUTPUT_NAME "VirtualCam")
 
+# Автоопределение версионированных DLL FFmpeg для /DELAYLOAD (устойчиво к смене ABI)
+function(vcam_find_ffmpeg_dll out_var prefix default_name)
+    file(GLOB _dll_matches "${FFMPEG_ROOT}/bin/${prefix}-*.dll")
+    if(_dll_matches)
+        list(GET _dll_matches 0 _first_dll)
+        get_filename_component(_dll_name "${_first_dll}" NAME)
+        set(${out_var} "${_dll_name}" PARENT_SCOPE)
+    else()
+        set(${out_var} "${default_name}" PARENT_SCOPE)
+    endif()
+endfunction()
+
+vcam_find_ffmpeg_dll(FFMPEG_AVCODEC_DLL "avcodec" "avcodec-63.dll")
+vcam_find_ffmpeg_dll(FFMPEG_AVUTIL_DLL  "avutil"  "avutil-61.dll")
+vcam_find_ffmpeg_dll(FFMPEG_SWSCALE_DLL "swscale" "swscale-10.dll")
+
 target_link_options(VirtualCamNative PRIVATE
-    "/DELAYLOAD:avcodec-63.dll"
-    "/DELAYLOAD:avutil-61.dll"
-    "/DELAYLOAD:swscale-10.dll"
+    "/DELAYLOAD:${FFMPEG_AVCODEC_DLL}"
+    "/DELAYLOAD:${FFMPEG_AVUTIL_DLL}"
+    "/DELAYLOAD:${FFMPEG_SWSCALE_DLL}"
     "delayimp.lib"
 )
 
@@ -153,3 +207,14 @@ add_custom_command(TARGET VirtualCamNative POST_BUILD
     
     COMMENT "Копирование DLL зависимостей и структурированных ресурсов в bin..."
 )
+
+enable_testing()
+add_executable(VirtualCamTests tests/unit_tests.cpp src/d3d11_optics_pipeline.cpp src/update_manager.cpp)
+target_link_libraries(VirtualCamTests PRIVATE advapi32 bcrypt d3d11 dxgi d3dcompiler gdi32 ole32 shell32 strmiids winhttp rnnoise)
+add_dependencies(VirtualCamTests NativeMFVirtualCam)
+add_test(NAME VirtualCamUnitTests COMMAND VirtualCamTests)
+
+find_program(NODE_EXECUTABLE node)
+if(NODE_EXECUTABLE)
+    add_test(NAME WebCoreUnitTests COMMAND ${NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/web_core_test.js")
+endif()

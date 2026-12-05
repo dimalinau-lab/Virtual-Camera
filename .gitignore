@@ -81,6 +81,9 @@ Desktop.ini
 
 # --- AI & Agent Local Config ---
 .agents/
+.codex/
+.impeccable/
+.specify/
 .geminiignore
 GEMINI.md
 gemini.md
@@ -100,7 +103,6 @@ docs/images/logos_showcase.png
 
 # --- Tests & Documentation Diagrams ---
 test/
-tests/
 docs/diagrams/
 
 

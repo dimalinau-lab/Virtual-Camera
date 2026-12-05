@@ -27,6 +27,7 @@ struct AppState {
     std::atomic<int>  currentWidth{ 1280 };
     std::atomic<int>  currentHeight{ 720 };
     std::atomic<int>  currentFps{ 60 };
+    std::atomic<int>  phoneMaxFps{ 60 };
     std::atomic<bool> fpsChanged{ false };
     std::atomic<bool> resolutionChanged{ false };
 
@@ -164,6 +165,7 @@ inline std::string& g_targetMode = g_app.targetMode;
 inline std::atomic<int>& g_currentWidth = g_app.currentWidth;
 inline std::atomic<int>& g_currentHeight = g_app.currentHeight;
 inline std::atomic<int>& g_currentFps = g_app.currentFps;
+inline std::atomic<int>& g_phoneMaxFps = g_app.phoneMaxFps;
 inline std::atomic<bool>& g_fpsChanged = g_app.fpsChanged;
 inline std::atomic<bool>& g_resolutionChanged = g_app.resolutionChanged;
 

@@ -9,6 +9,7 @@
 #include "config_manager.hpp"
 #include "gui_window.hpp"
 #include "update_manager.hpp"
+#include "win11_vcam.hpp"
 #include "app_state.hpp"
 #include "audio_receiver.hpp"
 #include "network_helper.hpp"
@@ -42,6 +43,49 @@ static inline httplib::Headers makePhoneAuthHeaders(const std::string& phoneHost
     return hdrs;
 }
 
+static inline void updateLiveStatusFromPhoneJson(const std::string& body) {
+    if (body.empty()) return;
+    if (body.find("\"camera\":\"front\"") != std::string::npos) {
+        g_isFrontCamera = true;
+    } else if (body.find("\"camera\":\"back\"") != std::string::npos) {
+        g_isFrontCamera = false;
+    }
+
+    size_t oPos = body.find("\"orient\":");
+    if (oPos != std::string::npos) {
+        int orientVal = std::atoi(body.c_str() + oPos + 9);
+        g_streamOrientation.store(orientVal);
+        bool isLand = (orientVal == 0 || orientVal == 180);
+        g_isLandscapeMode.store(isLand);
+    } else if (body.find("\"orientation\":\"vertical\"") != std::string::npos) {
+        g_streamOrientation.store(90);
+        g_isLandscapeMode.store(false);
+    } else if (body.find("\"orientation\":\"horizontal\"") != std::string::npos) {
+        g_streamOrientation.store(0);
+        g_isLandscapeMode.store(true);
+    }
+
+    size_t maxFpsPos = body.find("\"max_fps\":");
+    if (maxFpsPos != std::string::npos) {
+        int maxFps = std::atoi(body.c_str() + maxFpsPos + 10);
+        if (maxFps > 0) g_phoneMaxFps.store(maxFps);
+    }
+
+    size_t fpsPos = body.find("\"fps\":");
+    if (fpsPos == std::string::npos) {
+        fpsPos = body.find("\"current_fps\":");
+        if (fpsPos != std::string::npos) fpsPos += 8;
+    }
+    if (fpsPos != std::string::npos) {
+        int streamFps = std::atoi(body.c_str() + fpsPos + 6);
+        // Не понижаем целевой FPS пользователя (например 60) из-за временного переключения на 30 FPS aux-сенсор
+        if (streamFps >= 60 && g_currentFps.load() < 60) {
+            g_currentFps.store(streamFps);
+            g_fpsChanged.store(true);
+        }
+    }
+}
+
 static inline void syncPhoneConfigOnConnect(const std::string& phoneHost) {
     if (phoneHost.empty()) return;
     std::thread([phoneHost]() {
@@ -56,11 +100,16 @@ static inline void syncPhoneConfigOnConnect(const std::string& phoneHost) {
             httplib::Client cli("http://" + phoneHost + ":8080");
             cli.set_connection_timeout(1, 0);
             cli.set_read_timeout(1, 500000);
+            auto hdrs = makePhoneAuthHeaders(phoneHost);
             std::string path = "/api/config?resolution=" + resStr + "&fps=" + std::to_string(fps) + "&bitrate=" + std::to_string(bitrateBps);
             std::string body = "{\"resolution\":\"" + ConfigManager::escapeJsonString(resStr) +
                                "\",\"fps\":" + std::to_string(fps) +
                                ",\"bitrate\":" + std::to_string(bitrateBps) + "}";
-            cli.Post(path, makePhoneAuthHeaders(phoneHost), body, "application/json");
+            cli.Post(path, hdrs, body, "application/json");
+            auto stRes = cli.Get("/api/status", hdrs);
+            if (stRes && stRes->status == 200) {
+                updateLiveStatusFromPhoneJson(stRes->body);
+            }
         } catch (...) {}
     }).detach();
 }
@@ -447,8 +496,10 @@ void HttpServer::serverWorker(int port) {
         return httplib::Server::HandlerResponse::Unhandled;
     });
 
-    // Разрешаем CORS только для локального WebView / localhost:8000 (без wildcard "*")
+    // Разрешаем CORS только для локального WebView / localhost:8000 (без wildcard "*") + защитные заголовки
     svr.set_post_routing_handler([](const httplib::Request& req, httplib::Response& res) {
+        res.set_header("X-Content-Type-Options", "nosniff");
+        res.set_header("X-Frame-Options", "SAMEORIGIN");
         if (req.has_header("Origin")) {
             const std::string origin = req.get_header_value("Origin");
             if (isLocalOrigin(origin)) {
@@ -483,6 +534,9 @@ void HttpServer::serverWorker(int port) {
             std::ifstream file(target, std::ios::binary);
             if (file) {
                 std::string content((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+                res.set_header("Cache-Control", "no-cache, no-store, must-revalidate");
+                res.set_header("Pragma", "no-cache");
+                res.set_header("Expires", "0");
                 res.set_content(content, mime);
             } else {
                 res.status = 404;
@@ -505,6 +559,7 @@ void HttpServer::serverWorker(int port) {
     svr.Get("/tailwind.min.js", serveStaticFile("tailwind.min.js", "application/javascript; charset=utf-8"));
     svr.Get("/anime.min.js", serveStaticFile("anime.min.js", "application/javascript; charset=utf-8"));
     svr.Get("/translations.js", serveStaticFile("translations.js", "application/javascript; charset=utf-8"));
+    svr.Get("/app_core.js", serveStaticFile("app_core.js", "application/javascript; charset=utf-8"));
 
     svr.Get("/icon.ico", [binDirPath](const httplib::Request&, httplib::Response& res) {
         std::filesystem::path target = binDirPath / "icon.ico";
@@ -587,42 +642,7 @@ void HttpServer::serverWorker(int port) {
         cli.set_read_timeout(0, 250000);
         auto phoneRes = cli.Get("/api/status", makePhoneAuthHeaders(phoneHost));
         if (phoneRes && phoneRes->status == 200) {
-            if (phoneRes->body.find("\"camera\":\"front\"") != std::string::npos) {
-                g_isFrontCamera = true;
-            }
-            else {
-                g_isFrontCamera = false;
-            }
-
-            // Автоматическая адаптация ориентации по датчику гравитации телефона (MagerCam protocol)
-            size_t oPos = phoneRes->body.find("\"orient\":");
-            if (oPos != std::string::npos) {
-                int orientVal = std::atoi(phoneRes->body.c_str() + oPos + 9);
-                g_streamOrientation.store(orientVal);
-                bool isLand = (orientVal == 0 || orientVal == 180);
-                g_isLandscapeMode.store(isLand);
-            } else if (phoneRes->body.find("\"orientation\":\"vertical\"") != std::string::npos) {
-                g_streamOrientation.store(90);
-                g_isLandscapeMode.store(false);
-            } else if (phoneRes->body.find("\"orientation\":\"horizontal\"") != std::string::npos) {
-                g_streamOrientation.store(0);
-                g_isLandscapeMode.store(true);
-            }
-
-            size_t fpsPos = phoneRes->body.find("\"fps\":");
-            if (fpsPos == std::string::npos) {
-                fpsPos = phoneRes->body.find("\"current_fps\":");
-                if (fpsPos != std::string::npos) fpsPos += 8;
-            }
-            if (fpsPos != std::string::npos) {
-                int streamFps = std::atoi(phoneRes->body.c_str() + fpsPos + 6);
-                // Не понижаем целевой FPS пользователя (например 60) из-за временного переключения на 30 FPS aux-сенсор
-                if (streamFps >= 60 && g_currentFps.load() < 60) {
-                    g_currentFps.store(streamFps);
-                    g_fpsChanged.store(true);
-                }
-            }
-
+            updateLiveStatusFromPhoneJson(phoneRes->body);
             res.set_content(phoneRes->body, "application/json");
         }
         else {
@@ -651,6 +671,8 @@ void HttpServer::serverWorker(int port) {
            << ",\"frozen\":" << (g_isFrozen.load() ? "true" : "false")
            << ",\"pc_mac\":\"" << NetworkHelper::getPrimaryMacAddress() << "\""
            << ",\"pc_ip\":\"" << NetworkHelper::getPrimaryLocalIp() << "\""
+           << ",\"win11_vcam_supported\":" << (Win11VirtualCamManager::isSupported() ? "true" : "false")
+           << ",\"win11_vcam_active\":" << (Win11VirtualCamManager::instance().isActive() ? "true" : "false")
            << "}";
         res.set_content(ss.str(), "application/json");
     });
@@ -683,6 +705,7 @@ void HttpServer::serverWorker(int port) {
                 g_targetPort = 8554;
                 g_targetMode = "usb";
             }
+            g_phoneMaxFps.store(60);
             g_connectRequested = true;
             syncPhoneConfigOnConnect("127.0.0.1");
             res.set_content("{\"status\":\"connected\",\"mode\":\"usb\"}", "application/json");
@@ -695,8 +718,6 @@ void HttpServer::serverWorker(int port) {
     // 5. Подключение через Wi-Fi
     svr.Post("/api/connect", [](const httplib::Request& req, httplib::Response& res) {
         std::string phoneIp = ConfigManager::extractString(req.body, "ip", "");
-        std::string authToken = ConfigManager::extractString(req.body, "auth_token", "");
-
         if (!isValidIPv4(phoneIp)) {
             res.status = 400;
             res.set_content("{\"status\":\"error\",\"message\":\"Valid IPv4 address required\"}", "application/json");
@@ -711,17 +732,24 @@ void HttpServer::serverWorker(int port) {
                 break;
             }
         }
+        std::string authToken = ConfigManager::instance().getTokenForDevice(phoneIp, devName == phoneIp ? "" : devName);
         if (authToken.empty()) {
-            authToken = ConfigManager::instance().getTokenForDevice(phoneIp, devName == phoneIp ? "" : devName);
+            authToken = ConfigManager::extractString(req.body, "auth_token", "");
         }
 
         httplib::Client cli("http://" + phoneIp + ":8080");
         cli.set_connection_timeout(5, 0); // 5 сек на подключение к Wi-Fi
         cli.set_read_timeout(30, 0);           // 30 сек на подтверждение сопряжения на смартфоне
 
+        char compName[MAX_COMPUTERNAME_LENGTH + 1] = {};
+        DWORD compSize = sizeof(compName);
+        GetComputerNameA(compName, &compSize);
+        std::string safeCompName = ConfigManager::escapeJsonString(std::string(compName));
         std::string mac = NetworkHelper::getPrimaryMacAddress();
         std::string localIp = NetworkHelper::getPrimaryLocalIp();
         std::string payload = "{\"mode\":\"wifi\",\"auth_token\":\"" + ConfigManager::escapeJsonString(authToken) +
+                              "\",\"client_id\":\"pc-" + safeCompName +
+                              "\",\"client_name\":\"" + safeCompName +
                               "\",\"pc_mac\":\"" + ConfigManager::escapeJsonString(mac) +
                               "\",\"pc_ip\":\"" + ConfigManager::escapeJsonString(localIp) + "\"}";
         auto pRes = cli.Post("/api/connect", payload, "application/json");
@@ -734,6 +762,7 @@ void HttpServer::serverWorker(int port) {
                     g_targetPort = 8554;
                     g_targetMode = "wifi";
                 }
+                g_phoneMaxFps.store(60);
                 g_connectRequested = true;
 
                 std::string returnedToken = ConfigManager::extractString(pRes->body, "auth_token", "");
@@ -911,11 +940,10 @@ void HttpServer::serverWorker(int port) {
         bool isLand = (curOrient == 0 || curOrient == 180);
         res.set_content("{\"status\":\"ok\",\"mode\":\"" + std::string(isLand ? "horizontal" : "vertical") + "\",\"orient\":" + std::to_string(curOrient) + "}", "application/json");
     };
-    svr.Get("/api/orientation", handleOrientation);
     svr.Post("/api/orientation", handleOrientation);
 
     // 8.1. Выбор соотношения сторон (0: 9:16, 1: 4:3, 2: 16:9)
-    svr.Get("/api/aspect_ratio", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/aspect_ratio", [](const httplib::Request& req, httplib::Response& res) {
         if (req.has_param("mode")) {
             std::string val = req.get_param_value("mode");
             int mode = 0;
@@ -945,7 +973,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"volume\":" + std::to_string(g_audioVolume.load()) + "}", "application/json");
     };
-    svr.Get("/api/audio_volume", handleAudioVolume);
     svr.Post("/api/audio_volume", handleAudioVolume);
 
     // 9.1. Lip-Sync калибровка задержки звука (0 - 500 мс)
@@ -962,7 +989,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"delay\":" + std::to_string(g_audioDelayMs.load()) + "}", "application/json");
     };
-    svr.Get("/api/audio_delay", handleAudioDelay);
     svr.Post("/api/audio_delay", handleAudioDelay);
 
     // 9.2. Студийный Noise Gate
@@ -987,7 +1013,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"enabled\":" + std::string(g_noiseGateEnabled.load() ? "true" : "false") + ",\"threshold\":" + std::to_string(g_noiseGateThreshold.load()) + "}", "application/json");
     };
-    svr.Get("/api/audio_noisegate", handleNoiseGate);
     svr.Post("/api/audio_noisegate", handleNoiseGate);
 
     // 9.3. Перечисление и выбор устройств ввода звука (Микрофон ПК / Телефон)
@@ -1028,7 +1053,6 @@ void HttpServer::serverWorker(int port) {
         std::string currentId = AudioReceiver::instance().getCurrentAudioDevice();
         res.set_content("{\"status\":\"ok\",\"selected_id\":\"" + currentId + "\"}", "application/json");
     };
-    svr.Get("/api/audio/device", handleAudioDeviceSelect);
     svr.Post("/api/audio/device", handleAudioDeviceSelect);
 
     // 9.4. Перечисление и выбор устройств вывода звука (DirectShow / Windows Default / VB-Cable / Динамики / Наушники)
@@ -1069,7 +1093,6 @@ void HttpServer::serverWorker(int port) {
         std::string currentId = AudioReceiver::instance().getCurrentAudioOutputDevice();
         res.set_content("{\"status\":\"ok\",\"selected_id\":\"" + currentId + "\"}", "application/json");
     };
-    svr.Get("/api/audio/output_device", handleAudioOutputDeviceSelect);
     svr.Post("/api/audio/output_device", handleAudioOutputDeviceSelect);
 
     // 10. Действия телефона
@@ -1077,6 +1100,15 @@ void HttpServer::serverWorker(int port) {
         std::string actionName = req.matches[1];
         if (actionName == "switch_camera") {
             g_isFrontCamera = !g_isFrontCamera.load();
+            g_phoneMaxFps.store(g_isFrontCamera.load() ? 30 : 60);
+        }
+        else if (actionName == "set_camera_unit") {
+            std::string unitId = ConfigManager::extractString(req.body, "id", "");
+            if (unitId == "1" || unitId == "front" || unitId == "0.5x" || unitId == "50" || unitId == "macro") {
+                g_phoneMaxFps.store(30);
+            } else if (unitId == "0" || unitId == "1x") {
+                g_phoneMaxFps.store(60);
+            }
         }
         else if (actionName == "toggle_mic_mute") {
             g_audioMuted = !g_audioMuted.load();
@@ -1300,7 +1332,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"flip180\":" + std::string(g_flip180.load() ? "true" : "false") + "}", "application/json");
     };
-    svr.Get("/api/flip180", handleFlip180);
     svr.Post("/api/flip180", handleFlip180);
 
     // 14c. Зеркальное отражение камеры (Mirror / Flip Horizontal)
@@ -1328,7 +1359,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"mirror_enabled\":" + std::string(g_mirrorEnabled.load() ? "true" : "false") + "}", "application/json");
     };
-    svr.Get("/api/mirror", handleMirror);
     svr.Post("/api/mirror", handleMirror);
 
     // 15. Чтение конфига
@@ -1349,7 +1379,6 @@ void HttpServer::serverWorker(int port) {
         res.set_content(ConfigManager::instance().toJson(), "application/json");
     };
     svr.Post("/api/reset_config", handleResetConfig);
-    svr.Get("/api/reset_config", handleResetConfig);
 
     // 16c. Навигация скинов интерфейса через C++ хост
     auto handleSkinNavigate = [](const httplib::Request& req, httplib::Response& res) {
@@ -1362,7 +1391,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"skin\":\"" + skin + "\"}", "application/json");
     };
-    svr.Get("/api/navigate", handleSkinNavigate);
     svr.Post("/api/navigate", handleSkinNavigate);
 
     // 16b. Параметры приложения: трей и консоль (GET & POST)
@@ -1401,6 +1429,11 @@ void HttpServer::serverWorker(int port) {
             ConfigManager::instance().setStartWithWindows(b);
             changed = true;
         }
+        if (req.has_param("allow_legacy_tcp")) {
+            std::string v = req.get_param_value("allow_legacy_tcp");
+            bool b = (v == "1" || v == "true");
+            ConfigManager::instance().setAllowLegacyTcp(b);
+        }
         if (changed) {
             ConfigManager::instance().save();
         }
@@ -1412,12 +1445,31 @@ void HttpServer::serverWorker(int port) {
            << ",\"show_hud_stats\":" << (cfg.show_hud_stats ? "true" : "false")
            << ",\"auto_check_updates\":" << (cfg.auto_check_updates ? "true" : "false")
            << ",\"start_with_windows\":" << (cfg.start_with_windows ? "true" : "false")
+           << ",\"allow_legacy_tcp\":" << (cfg.allow_legacy_tcp ? "true" : "false")
            << ",\"pc_mac\":\"" << NetworkHelper::getPrimaryMacAddress() << "\""
            << ",\"pc_ip\":\"" << NetworkHelper::getPrimaryLocalIp() << "\""
+           << ",\"win11_vcam_supported\":" << (Win11VirtualCamManager::isSupported() ? "true" : "false")
+           << ",\"win11_vcam_active\":" << (Win11VirtualCamManager::instance().isActive() ? "true" : "false")
            << "}";
         res.set_content(ss.str(), "application/json");
     };
-    svr.Get("/api/app_settings", handleAppSettings);
+    svr.Get("/api/app_settings", [](const httplib::Request&, httplib::Response& res) {
+        auto cfg = ConfigManager::instance().get();
+        std::ostringstream ss;
+        ss << "{\"status\":\"ok\",\"close_to_tray\":" << (g_closeToTray.load() ? "true" : "false")
+           << ",\"show_console\":" << (g_showConsole.load() ? "true" : "false")
+           << ",\"flip180\":" << (g_flip180.load() ? "true" : "false")
+           << ",\"show_hud_stats\":" << (cfg.show_hud_stats ? "true" : "false")
+           << ",\"auto_check_updates\":" << (cfg.auto_check_updates ? "true" : "false")
+           << ",\"start_with_windows\":" << (cfg.start_with_windows ? "true" : "false")
+           << ",\"allow_legacy_tcp\":" << (cfg.allow_legacy_tcp ? "true" : "false")
+           << ",\"pc_mac\":\"" << NetworkHelper::getPrimaryMacAddress() << "\""
+           << ",\"pc_ip\":\"" << NetworkHelper::getPrimaryLocalIp() << "\""
+           << ",\"win11_vcam_supported\":" << (Win11VirtualCamManager::isSupported() ? "true" : "false")
+           << ",\"win11_vcam_active\":" << (Win11VirtualCamManager::instance().isActive() ? "true" : "false")
+           << "}";
+        res.set_content(ss.str(), "application/json");
+    });
     svr.Post("/api/app_settings", handleAppSettings);
 
     // 17.1. Мгновенный запуск звука наводки GSM 2G (Входящий вызов)
@@ -1486,7 +1538,21 @@ void HttpServer::serverWorker(int port) {
            << "\"fake_lag\":" << (g_trollFakeLag.load() ? "1" : "0") << "}";
         res.set_content(ss.str(), "application/json");
     };
-    svr.Get("/api/troll", handleTroll);
+    svr.Get("/api/troll", [](const httplib::Request&, httplib::Response& res) {
+        std::ostringstream ss;
+        ss << "{\"status\":\"ok\","
+           << "\"fps_5\":" << (g_trollFpsLimit.load() ? "1" : "0") << ","
+           << "\"pixelate\":" << g_trollPixelate.load() << ","
+           << "\"glitch\":" << (g_trollGlitch.load() ? "1" : "0") << ","
+           << "\"bitcrush\":" << (g_trollBitcrush.load() ? "1" : "0") << ","
+           << "\"overexposure\":" << (g_trollOverexposure.load() ? "1" : "0") << ","
+           << "\"gsm_voice\":" << (g_trollGsmVoice.load() ? "1" : "0") << ","
+           << "\"walkie_talkie\":" << (g_trollWalkieTalkie.load() ? "1" : "0") << ","
+           << "\"robot_voice\":" << (g_trollRobotVoice.load() ? "1" : "0") << ","
+           << "\"cctv\":" << (g_trollCctv.load() ? "1" : "0") << ","
+           << "\"fake_lag\":" << (g_trollFakeLag.load() ? "1" : "0") << "}";
+        res.set_content(ss.str(), "application/json");
+    });
     svr.Post("/api/troll", handleTroll);
 
     // 18. Studio Optics: Цветокоррекция & 3D LUT (GET & POST)
@@ -1510,7 +1576,6 @@ void HttpServer::serverWorker(int port) {
         ConfigManager::instance().save();
         res.set_content("{\"status\":\"ok\"}", "application/json");
     };
-    svr.Get("/api/optics/color", handleOpticsColor);
     svr.Post("/api/optics/color", handleOpticsColor);
 
     // 19. Studio Optics: Digital Zoom & Framing (GET & POST)
@@ -1527,7 +1592,6 @@ void HttpServer::serverWorker(int port) {
         ConfigManager::instance().save();
         res.set_content("{\"status\":\"ok\"}", "application/json");
     };
-    svr.Get("/api/optics/zoom", handleOpticsZoom);
     svr.Post("/api/optics/zoom", handleOpticsZoom);
 
     // 20. Studio Optics: Получение текущего состояния
@@ -1552,12 +1616,16 @@ void HttpServer::serverWorker(int port) {
         StudioOptics::instance().resetAll();
         res.set_content("{\"status\":\"ok\"}", "application/json");
     };
-    svr.Get("/api/optics/reset", handleOpticsReset);
     svr.Post("/api/optics/reset", handleOpticsReset);
 
     // 22. Переключение оптической линзы смартфона (0.5x, 1x, 2x/3x) (GET & POST)
     auto handlePhoneLens = [](const httplib::Request& req, httplib::Response& res) {
         std::string lens = req.has_param("lens") ? req.get_param_value("lens") : "1x";
+        if (lens == "front" || lens == "0.5x" || lens == "macro") {
+            g_phoneMaxFps.store(30);
+        } else if (lens == "1x") {
+            g_phoneMaxFps.store(60);
+        }
         if (!g_isStreamActive.load()) {
             res.set_content("{\"status\":\"ok\",\"lens\":\"" + lens + "\"}", "application/json");
             return;
@@ -1575,7 +1643,6 @@ void HttpServer::serverWorker(int port) {
             res.set_content("{\"status\":\"ok\",\"lens\":\"" + ConfigManager::escapeJsonString(lens) + "\"}", "application/json");
         }
     };
-    svr.Get("/api/phone/lens", handlePhoneLens);
     svr.Post("/api/phone/lens", handlePhoneLens);
 
     // 22.1. Аппаратный зум камеры смартфона (Camera2 Zoom Ratio до 100x) (GET & POST)
@@ -1598,7 +1665,6 @@ void HttpServer::serverWorker(int port) {
             res.set_content("{\"status\":\"ok\",\"zoom\":" + ratioStr + "}", "application/json");
         }
     };
-    svr.Get("/api/phone/zoom", handlePhoneZoom);
     svr.Post("/api/phone/zoom", handlePhoneZoom);
 
     // 23. AI Шумоподавление клавиатуры и фона (RNNoise AI)
@@ -1611,7 +1677,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"enabled\":" + std::string(g_aiNoiseEnabled.load() ? "true" : "false") + "}", "application/json");
     };
-    svr.Get("/api/audio_ai_noise", handleAiNoise);
     svr.Post("/api/audio_ai_noise", handleAiNoise);
 
     // 24. Auto-Gain Control (AGC)
@@ -1624,7 +1689,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"enabled\":" + std::string(g_agcEnabled.load() ? "true" : "false") + "}", "application/json");
     };
-    svr.Get("/api/audio_agc", handleAgc);
     svr.Post("/api/audio_agc", handleAgc);
 
     // 25. Подавление механических щелчков (De-clicker)
@@ -1637,7 +1701,6 @@ void HttpServer::serverWorker(int port) {
         }
         res.set_content("{\"status\":\"ok\",\"enabled\":" + std::string(g_declickerEnabled.load() ? "true" : "false") + "}", "application/json");
     };
-    svr.Get("/api/audio_declicker", handleDeclicker);
     svr.Post("/api/audio_declicker", handleDeclicker);
 
     // 26. 3-полосный параметрический EQ
@@ -1663,14 +1726,12 @@ void HttpServer::serverWorker(int port) {
            << ",\"high\":" << g_eqHighDb.load() << "}";
         res.set_content(ss.str(), "application/json");
     };
-    svr.Get("/api/audio_eq", handleAudioEq);
     svr.Post("/api/audio_eq", handleAudioEq);
 
     // 27. AI Background Effects (Completely Removed / Disabled)
     auto handleBgEffect = [](const httplib::Request&, httplib::Response& res) {
         res.set_content("{\"status\":\"ok\",\"mode\":0,\"radius\":0}", "application/json");
     };
-    svr.Get("/api/bg_effect", handleBgEffect);
     svr.Post("/api/bg_effect", handleBgEffect);
 
     static std::atomic<int> s_multicamChannel{1};
@@ -1698,7 +1759,8 @@ void HttpServer::serverWorker(int port) {
                             g_targetIp = targetIp;
                             g_targetPort = 8554;
                             g_targetMode = "wifi";
-                            g_connectRequested = true;
+                            g_phoneMaxFps.store(60);
+                g_connectRequested = true;
                         }
                     }
                 }
@@ -1711,7 +1773,6 @@ void HttpServer::serverWorker(int port) {
            << ",\"ip2\":\"" << ConfigManager::escapeJsonString(s_multicamIp2) << "\"}";
         res.set_content(ss.str(), "application/json");
     };
-    svr.Get("/api/multicam", handleMulticam);
     svr.Post("/api/multicam", handleMulticam);
 
     // 28. Автообновление: Проверка обновлений (GET/POST /api/update/check)
@@ -1720,7 +1781,6 @@ void HttpServer::serverWorker(int port) {
         UpdateManager::instance().checkForUpdatesAsync(force);
         res.set_content(UpdateManager::instance().getStatusJson(), "application/json");
     };
-    svr.Get("/api/update/check", handleUpdateCheck);
     svr.Post("/api/update/check", handleUpdateCheck);
 
     // 29. Автообновление: Текущий статус и прогресс (GET /api/update/status)

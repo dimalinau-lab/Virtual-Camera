@@ -12,7 +12,20 @@ public:
     TcpReceiver();
     ~TcpReceiver();
 
-    bool connectToPhone(const std::string& ip, int port);
+    bool connectToPhone(const std::string& ip, int port, const std::string& authToken = "", bool allowLegacyTcp = true);
+    static inline std::string buildAuthHandshakePacket(const std::string& authToken) {
+        if (authToken.empty()) return "";
+        std::string clean;
+        clean.reserve(authToken.size());
+        for (char c : authToken) {
+            if (c != '\r' && c != '\n') clean.push_back(c);
+        }
+        if (clean.empty()) return "";
+        return "MCAUTH " + clean + "\n";
+    }
+    static inline bool isLoopbackAddress(const std::string& ip) {
+        return ip == "127.0.0.1" || ip == "::1" || ip == "localhost";
+    }
     void stop();
     // Читает следующий NALU кадр (возвращает размер буфера или <=0 при ошибке/таймауте).
     // Автоматически обрабатывает мультиплексированные пакеты аудио/статуса.
