@@ -18,7 +18,7 @@ Write-Host "   VirtualCam Packaging Engine v$Version" -ForegroundColor Cyan
 Write-Host "==================================================" -ForegroundColor Cyan
 
 # 1. Verify binaries
-$RequiredBinaries = @("VirtualCam.exe", "VirtualCam.dll")
+$RequiredBinaries = @("VirtualCam.exe", "VirtualCam.dll", "VirtualCam32.dll")
 foreach ($bin in $RequiredBinaries) {
     $p = Join-Path $BinDir $bin
     if (-not (Test-Path $p)) {

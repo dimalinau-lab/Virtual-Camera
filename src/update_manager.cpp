@@ -91,23 +91,29 @@ bool UpdateManager::applyPendingDriverAndCleanup(const std::filesystem::path& ap
 
     bool appliedPending = false;
     const std::filesystem::path activeDll = appDir / L"VirtualCam.dll";
-    const std::filesystem::path pendingDll = appDir / L"VirtualCam.dll.pending";
     const std::filesystem::path legacyDll = appDir / L"NativeMFVirtualCam.dll";
     const std::wstring tickStr = std::to_wstring(GetTickCount64());
 
-    if (std::filesystem::exists(pendingDll, ec)) {
-        if (std::filesystem::exists(activeDll, ec)) {
-            if (!DeleteFileW(activeDll.c_str())) {
-                std::filesystem::path oldBackup = appDir / (L"VirtualCam.dll." + tickStr + L".old");
-                if (MoveFileExW(activeDll.c_str(), oldBackup.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    auto applyPendingDll = [&](const wchar_t* dllFileName) {
+        const std::filesystem::path targetDll = appDir / dllFileName;
+        const std::filesystem::path pendingPath = appDir / (std::wstring(dllFileName) + L".pending");
+        if (!std::filesystem::exists(pendingPath, ec)) return;
+
+        if (std::filesystem::exists(targetDll, ec)) {
+            if (!DeleteFileW(targetDll.c_str())) {
+                std::filesystem::path oldBackup = appDir / (std::wstring(dllFileName) + L"." + tickStr + L".old");
+                if (MoveFileExW(targetDll.c_str(), oldBackup.c_str(), MOVEFILE_REPLACE_EXISTING)) {
                     MoveFileExW(oldBackup.c_str(), nullptr, MOVEFILE_DELAY_UNTIL_REBOOT);
                 }
             }
         }
-        if (MoveFileExW(pendingDll.c_str(), activeDll.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (MoveFileExW(pendingPath.c_str(), targetDll.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             appliedPending = true;
         }
-    }
+    };
+
+    applyPendingDll(L"VirtualCam.dll");
+    applyPendingDll(L"VirtualCam32.dll");
 
     if (std::filesystem::exists(activeDll, ec) && std::filesystem::exists(legacyDll, ec)) {
         if (!DeleteFileW(legacyDll.c_str())) {
@@ -506,7 +512,7 @@ bool UpdateManager::installAndQuit() {
                << "if not errorlevel 1 goto wait_loop\r\n\r\n"
                << "timeout /t 1 /nobreak >nul\r\n\r\n"
                << "if exist \"" << sExe << "\" copy /y \"" << sExe << "\" \"" << sExe << ".old\" >nul 2>&1\r\n\r\n"
-               << "for %%d in (\"VirtualCam.dll\" \"NativeMFVirtualCam.dll\") do (\r\n"
+               << "for %%d in (\"VirtualCam.dll\" \"VirtualCam32.dll\" \"NativeMFVirtualCam.dll\") do (\r\n"
                << "    if exist \"" << sApp << "\\%%~d\" (\r\n"
                << "        del /f /q \"" << sApp << "\\%%~d\" >nul 2>&1\r\n"
                << "        if exist \"" << sApp << "\\%%~d\" (\r\n"
@@ -514,7 +520,7 @@ bool UpdateManager::installAndQuit() {
                << "        )\r\n"
                << "    )\r\n"
                << ")\r\n\r\n"
-               << "robocopy \"" << sStage << "\" \"" << sApp << "\" /E /IS /IT /XF VirtualCam.dll NativeMFVirtualCam.dll /R:5 /W:1 >nul 2>&1\r\n"
+               << "robocopy \"" << sStage << "\" \"" << sApp << "\" /E /IS /IT /XF VirtualCam.dll VirtualCam32.dll NativeMFVirtualCam.dll /R:5 /W:1 >nul 2>&1\r\n"
                << "if errorlevel 8 (\r\n"
                << "    if exist \"" << sExe << ".old\" copy /y \"" << sExe << ".old\" \"" << sExe << "\" >nul 2>&1\r\n"
                << "    start \"\" \"" << sExe << "\"\r\n"
@@ -526,6 +532,16 @@ bool UpdateManager::installAndQuit() {
                << "        copy /y \"" << sStage << "\\VirtualCam.dll\" \"" << sApp << "\\VirtualCam.dll.pending\" >nul 2>&1\r\n"
                << "    ) else (\r\n"
                << "        regsvr32.exe /s \"" << sApp << "\\VirtualCam.dll\" >nul 2>&1\r\n"
+               << "    )\r\n"
+               << ")\r\n"
+               << "if exist \"" << sStage << "\\VirtualCam32.dll\" (\r\n"
+               << "    copy /y \"" << sStage << "\\VirtualCam32.dll\" \"" << sApp << "\\VirtualCam32.dll\" >nul 2>&1\r\n"
+               << "    if errorlevel 1 (\r\n"
+               << "        copy /y \"" << sStage << "\\VirtualCam32.dll\" \"" << sApp << "\\VirtualCam32.dll.pending\" >nul 2>&1\r\n"
+               << "    ) else (\r\n"
+               << "        if exist \"%SystemRoot%\\SysWOW64\\regsvr32.exe\" (\r\n"
+               << "            \"%SystemRoot%\\SysWOW64\\regsvr32.exe\" /s \"" << sApp << "\\VirtualCam32.dll\" >nul 2>&1\r\n"
+               << "        )\r\n"
                << "    )\r\n"
                << ")\r\n"
                << "echo updated > \"" << sMarker << "\"\r\n\r\n"

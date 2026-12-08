@@ -139,9 +139,12 @@ static void testAudioDspProcessor() {
 }
 
 static void testMuxAndSharedMemInvariants() {
+    static_assert(sizeof(MFVirtualCamHeader) == 64, "MFVirtualCamHeader must keep 64-byte cross-bitness ABI");
+    static_assert(sizeof(MFAudioSharedHeader) == 20, "MFAudioSharedHeader must keep 20-byte cross-bitness ABI");
     TEST_CHECK(MC_MAGIC_0 == 0x4D);
     TEST_CHECK(MC_MAGIC_1 == 0x43);
-    TEST_CHECK(sizeof(MFVirtualCamHeader) > 0);
+    TEST_CHECK(sizeof(MFVirtualCamHeader) == 64);
+    TEST_CHECK(sizeof(MFAudioSharedHeader) == 20);
 }
 
 static void testDShowI420NegotiationAndConversion() {
@@ -399,6 +402,14 @@ static void testDriverUpdateAndVersionCheck() {
         fPend << "new-driver";
     }
     {
+        std::ofstream fOld32(tmpDir / L"VirtualCam32.dll", std::ios::binary);
+        fOld32 << "old-driver32";
+    }
+    {
+        std::ofstream fPend32(tmpDir / L"VirtualCam32.dll.pending", std::ios::binary);
+        fPend32 << "new-driver32";
+    }
+    {
         std::ofstream fLegacy(tmpDir / L"NativeMFVirtualCam.dll", std::ios::binary);
         fLegacy << "legacy-driver";
     }
@@ -409,15 +420,23 @@ static void testDriverUpdateAndVersionCheck() {
 
     TEST_CHECK(UpdateManager::applyPendingDriverAndCleanup(tmpDir));
     TEST_CHECK(!fs::exists(tmpDir / L"VirtualCam.dll.pending", ec));
+    TEST_CHECK(!fs::exists(tmpDir / L"VirtualCam32.dll.pending", ec));
     TEST_CHECK(!fs::exists(tmpDir / L"NativeMFVirtualCam.dll", ec));
     TEST_CHECK(!fs::exists(tmpDir / L"VirtualCam.dll.999.old", ec));
     TEST_CHECK(fs::exists(tmpDir / L"VirtualCam.dll", ec));
+    TEST_CHECK(fs::exists(tmpDir / L"VirtualCam32.dll", ec));
 
     {
         std::ifstream fNew(tmpDir / L"VirtualCam.dll", std::ios::binary);
         std::string content;
         std::getline(fNew, content);
         TEST_CHECK(content == "new-driver");
+    }
+    {
+        std::ifstream fNew32(tmpDir / L"VirtualCam32.dll", std::ios::binary);
+        std::string content32;
+        std::getline(fNew32, content32);
+        TEST_CHECK(content32 == "new-driver32");
     }
     fs::remove_all(tmpDir, ec);
 
@@ -426,6 +445,23 @@ static void testDriverUpdateAndVersionCheck() {
     fs::path builtDll = fs::path(exePath).parent_path() / L"VirtualCam.dll";
     TEST_CHECK(fs::exists(builtDll, ec));
     TEST_CHECK(UpdateManager::readInstalledDriverVersion(builtDll) == VIRTUALCAM_VERSION);
+
+    fs::path builtDll32 = fs::path(exePath).parent_path() / L"VirtualCam32.dll";
+    TEST_CHECK(fs::exists(builtDll32, ec));
+    {
+        std::ifstream pe32(builtDll32, std::ios::binary);
+        TEST_CHECK(pe32.is_open());
+        IMAGE_DOS_HEADER dos{};
+        pe32.read(reinterpret_cast<char*>(&dos), sizeof(dos));
+        TEST_CHECK(dos.e_magic == IMAGE_DOS_SIGNATURE);
+        pe32.seekg(dos.e_lfanew, std::ios::beg);
+        DWORD peSig = 0;
+        IMAGE_FILE_HEADER fileHdr{};
+        pe32.read(reinterpret_cast<char*>(&peSig), sizeof(peSig));
+        pe32.read(reinterpret_cast<char*>(&fileHdr), sizeof(fileHdr));
+        TEST_CHECK(peSig == IMAGE_NT_SIGNATURE);
+        TEST_CHECK(fileHdr.Machine == IMAGE_FILE_MACHINE_I386);
+    }
     TEST_CHECK(UpdateManager::unescapeJsonString("line1\\r\\n- \\\"test\\\"") == "line1\n- \"test\"");
 
     // Verify SHA-256 computation & SHA256SUMS.txt parsing

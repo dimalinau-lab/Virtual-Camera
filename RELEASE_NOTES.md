@@ -40,6 +40,7 @@
 
 ## Architecture, Security & GPU Features
 
+- **[Native/DirectShow & Build/Packaging]** Added 32-bit x86 `VirtualCam32.dll` (static CRT `/MT`, `VCAM_DRIVER_ONLY=ON`) registered via `%SystemRoot%\SysWOW64\regsvr32.exe` in `driver_registrar.hpp`, `update_manager.cpp`, and `installer.iss` for 32-bit browsers and legacy desktop applications.
 - **[Native/Crypto & Android/Crypto]** End-to-end optional AES-256-GCM stream payload encryption (`StreamCrypto` in `src/stream_crypto.hpp` using Windows CNG AES-NI and `StreamCrypto.kt` using `AES/GCM/NoPadding`) keyed from the pairing token (`SHA-256("vcam-aes256gcm-v1:" + token)`) with `MC_FLAG_ENCRYPTED` (`0x04`) and 16-byte `McPacketHeader` AAD authentication.
 - **[Native/GPU-Optics]** Hardware D3D11 background blur (`GpuBackgroundBlur` in `src/gpu_bg_blur.hpp`) and multi-camera PiP / transform / watermark / BRB compositor (`FrameOverlayPipCompositor` in `src/frame_overlay_pip.hpp`, `ExtraCameraManager` in `src/secondary_cam_capture.hpp`).
 - **[Android/Pairing & PC/WebUI]** Instant QR pairing (`vcam://pair?...`, `QrPairingHelper.kt`, `/api/qr_pair_info`) with LAN UDP acknowledgment, `ControlServer.kt` pairing rate-limiting, and synchronized UI controls (`index2.html`, `index3.html`, `app_core.js`).
@@ -52,12 +53,13 @@ Full release checksums for all packaged installers, hot-swap ZIPs, standalone bi
 
 | Artifact Name | Platform / Arch | Size | SHA-256 Checksum |
 | :--- | :--- | :--- | :--- |
-| `VirtualCam.exe` | Windows 10/11 x64 | 1,393,664 B | `fd1d0138972faa8ba23d3f75de40025dea69642296c538de0ea81fef33f1d49a` |
-| `VirtualCamNative.exe` | Windows 10/11 x64 (compat) | 1,393,664 B | `fd1d0138972faa8ba23d3f75de40025dea69642296c538de0ea81fef33f1d49a` |
-| `VirtualCam.dll` | DirectShow / MF x64 (Static CRT) | 274,944 B | `0bf3095fa9ca5de42069f6a55024d383c5a2d787f9223dc87119484fc9a535a8` |
-| `VirtualCam_Setup_v3.3.0.exe` | Windows x64 Inno Setup | 64,545,906 B | `3a511beb368c7ef95ed7029cfe192aaae532b5efd8deae9a83964f929b9d40e1` |
-| `VirtualCamNative_Setup_v3.3.0.exe` | Windows x64 Inno Setup (compat) | 64,545,906 B | `3a511beb368c7ef95ed7029cfe192aaae532b5efd8deae9a83964f929b9d40e1` |
-| `VirtualCam_Update.zip` | Windows x64 Hot-Swap ZIP | 56,732,545 B | `34426d0c393f41e431ec4e70f37464894e9f8deb8828f66dcecef692cbaeb863` |
-| `VirtualCam-v3.3.0.zip` | Windows x64 Portable ZIP | 56,732,545 B | `34426d0c393f41e431ec4e70f37464894e9f8deb8828f66dcecef692cbaeb863` |
-| `VirtualCamNative_Update.zip` | Windows x64 Hot-Swap ZIP (compat) | 56,732,545 B | `34426d0c393f41e431ec4e70f37464894e9f8deb8828f66dcecef692cbaeb863` |
-| `VirtualCam-v3.3.0.apk` | Android 8.0+ | 6,056,523 B | `91bb210822ac6514e3d4dca93d6a75bbac7fb5d8b9096b45242425d34e693325` |
+| `VirtualCam.exe` | Windows 10/11 x64 | 1,400,832 B | `9f1ce28c2ed9c69c79be8b8a8c691a13deeca8610b1b66eb11ba3cf13065f663` |
+| `VirtualCamNative.exe` | Windows 10/11 x64 (compat) | 1,400,832 B | `9f1ce28c2ed9c69c79be8b8a8c691a13deeca8610b1b66eb11ba3cf13065f663` |
+| `VirtualCam.dll` | DirectShow / MF x64 (Static CRT) | 274,432 B | `fca8375357e95a19de1e3c51850441a0dfb7839937fee531f680b28631f6e8de` |
+| `VirtualCam32.dll` | DirectShow x86 (Static CRT) | 225,280 B | `7f1648ba9f9eb33cfdb81fc4230952d456acc793236cbb14e452be4d140f9b07` |
+| `VirtualCam_Setup_v3.3.0.exe` | Windows x64 Inno Setup | 64,630,823 B | `a224bccc0df6413ae9b522c2f9432d596d888dc9fe22c3f5fb8ea70250ac0d46` |
+| `VirtualCamNative_Setup_v3.3.0.exe` | Windows x64 Inno Setup (compat) | 64,630,823 B | `a224bccc0df6413ae9b522c2f9432d596d888dc9fe22c3f5fb8ea70250ac0d46` |
+| `VirtualCam_Update.zip` | Windows x64 Hot-Swap ZIP | 56,848,093 B | `27d1361fbb1d3a4659db5ffdaa578ee7596a1b3d3140f0e0752d4701ce1c5a61` |
+| `VirtualCam-v3.3.0.zip` | Windows x64 Portable ZIP | 56,848,093 B | `27d1361fbb1d3a4659db5ffdaa578ee7596a1b3d3140f0e0752d4701ce1c5a61` |
+| `VirtualCamNative_Update.zip` | Windows x64 Hot-Swap ZIP (compat) | 56,848,093 B | `27d1361fbb1d3a4659db5ffdaa578ee7596a1b3d3140f0e0752d4701ce1c5a61` |
+| `VirtualCam-v3.3.0.apk` | Android 8.0+ (Release-signed) | 6,056,523 B | `cf3fbe531eeb159d10b53d00359f2314610ccaad050646a1c8ae8379f8aa0b71` |

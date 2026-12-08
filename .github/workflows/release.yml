@@ -67,9 +67,14 @@ jobs:
         run: |
           cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DFFMPEG_ROOT="${{ env.FFMPEG_ROOT }}"
 
-      - name: Build VirtualCamNative & Drivers
+      - name: Build VirtualCamNative & Drivers (x64)
         run: |
           cmake --build build --config Release
+
+      - name: Configure & Build 32-bit VirtualCam32.dll Driver (x86)
+        run: |
+          cmake -B build_x86 -A Win32 -DVCAM_DRIVER_ONLY=ON
+          cmake --build build_x86 --config Release
 
       - name: Run Unit Tests (CTest)
         run: |

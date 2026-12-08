@@ -1923,8 +1923,9 @@ int main(int argc, char* argv[]) {
         }
 
         if (!expectedDll.empty() && std::filesystem::exists(expectedDll)) {
-            if (!isCameraRegistered() || !isWin11MfRegistered() || !isMicRegistered()) {
-                logDebug("[DRIVER] Missing/outdated COM registration detected, registering VirtualCam.dll...");
+            if (!isCameraRegistered() || !isWin11MfRegistered() || !isMicRegistered() ||
+                !isCamera32Registered() || !isMic32Registered()) {
+                logDebug("[DRIVER] Missing/outdated COM registration detected, registering VirtualCam drivers...");
                 if (isRunAsAdmin()) {
                     bool ok = registerAllDrivers();
                     logDebug(std::string("[DRIVER] Inline registration ") + (ok ? "succeeded" : "failed"));

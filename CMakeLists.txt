@@ -4,14 +4,13 @@ project(VirtualCamNative C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+option(VCAM_DRIVER_ONLY "Build only the COM virtual camera driver DLL (for x86 build)" OFF)
+
 add_compile_definitions(WIN32_LEAN_AND_MEAN CPPHTTPLIB_NO_OPENSSL)
 
 if (MSVC)
     add_compile_options(/utf-8)
 endif()
-
-# Поиск и подключение OpenMP
-find_package(OpenMP REQUIRED)
 
 # Папка вывода по умолчанию
 set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin")
@@ -21,63 +20,69 @@ set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 set(CMAKE_LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/bin")
 
-if(DEFINED ENV{FFMPEG_ROOT} AND NOT DEFINED FFMPEG_ROOT)
-    set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}" CACHE PATH "FFmpeg directory")
-else()
-    set(FFMPEG_ROOT "D:/ffmpeg-master-latest-win64-gpl-shared" CACHE PATH "FFmpeg directory")
-endif()
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/src)
 
-include(FetchContent)
+if(NOT VCAM_DRIVER_ONLY)
+    # Поиск и подключение OpenMP
+    find_package(OpenMP REQUIRED)
 
-# 1. Microsoft Edge WebView2 SDK
-if(EXISTS "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src/build/native/include/WebView2.h")
-    set(webview2_sdk_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src")
-else()
-    FetchContent_Declare(
-        webview2_sdk
-        URL "https://globalcdn.nuget.org/packages/microsoft.web.webview2.1.0.2592.51.nupkg"
-        DOWNLOAD_NO_EXTRACT FALSE
-        TLS_VERIFY ON
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    if(DEFINED ENV{FFMPEG_ROOT} AND NOT DEFINED FFMPEG_ROOT)
+        set(FFMPEG_ROOT "$ENV{FFMPEG_ROOT}" CACHE PATH "FFmpeg directory")
+    else()
+        set(FFMPEG_ROOT "D:/ffmpeg-master-latest-win64-gpl-shared" CACHE PATH "FFmpeg directory")
+    endif()
+
+    include(FetchContent)
+
+    # 1. Microsoft Edge WebView2 SDK
+    if(EXISTS "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src/build/native/include/WebView2.h")
+        set(webview2_sdk_SOURCE_DIR "${CMAKE_BINARY_DIR}/_deps/webview2_sdk-src")
+    else()
+        FetchContent_Declare(
+            webview2_sdk
+            URL "https://globalcdn.nuget.org/packages/microsoft.web.webview2.1.0.2592.51.nupkg"
+            DOWNLOAD_NO_EXTRACT FALSE
+            TLS_VERIFY ON
+            DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        )
+        FetchContent_MakeAvailable(webview2_sdk)
+    endif()
+
+    set(WEBVIEW2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
+    set(WEBVIEW2_LIB_PATH    "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Loader.dll.lib")
+    set(WEBVIEW2_LOADER_DLL  "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Loader.dll")
+
+    include_directories(
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include
+        ${FFMPEG_ROOT}/include
+        ${WEBVIEW2_INCLUDE_DIR}
     )
-    FetchContent_MakeAvailable(webview2_sdk)
+
+    # 0. Xiph RNNoise (BSD-3-Clause) - нейросетевое шумоподавление 48 кГц
+    add_library(rnnoise STATIC
+        third_party/rnnoise/src/celt_lpc.c
+        third_party/rnnoise/src/denoise.c
+        third_party/rnnoise/src/kiss_fft.c
+        third_party/rnnoise/src/pitch.c
+        third_party/rnnoise/src/rnn.c
+        third_party/rnnoise/src/rnn_data.c
+        third_party/rnnoise/src/rnn_reader.c
+    )
+    target_include_directories(rnnoise PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
+        ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/src
+    )
+    target_compile_definitions(rnnoise PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
+    if(MSVC)
+        target_compile_options(rnnoise PRIVATE /W0)
+    endif()
+
+    link_directories(
+        ${CMAKE_CURRENT_SOURCE_DIR}/redist/msvc_lib
+        ${FFMPEG_ROOT}/lib
+    )
 endif()
-
-set(WEBVIEW2_INCLUDE_DIR "${webview2_sdk_SOURCE_DIR}/build/native/include")
-set(WEBVIEW2_LIB_PATH    "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Loader.dll.lib")
-set(WEBVIEW2_LOADER_DLL  "${webview2_sdk_SOURCE_DIR}/build/native/x64/WebView2Loader.dll")
-
-include_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}/src
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
-    ${FFMPEG_ROOT}/include
-    ${WEBVIEW2_INCLUDE_DIR}
-)
-include_directories(${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include)
-
-# 0. Xiph RNNoise (BSD-3-Clause) - нейросетевое шумоподавление 48 кГц
-add_library(rnnoise STATIC
-    third_party/rnnoise/src/celt_lpc.c
-    third_party/rnnoise/src/denoise.c
-    third_party/rnnoise/src/kiss_fft.c
-    third_party/rnnoise/src/pitch.c
-    third_party/rnnoise/src/rnn.c
-    third_party/rnnoise/src/rnn_data.c
-    third_party/rnnoise/src/rnn_reader.c
-)
-target_include_directories(rnnoise PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/include
-    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/rnnoise/src
-)
-target_compile_definitions(rnnoise PRIVATE _USE_MATH_DEFINES _CRT_SECURE_NO_WARNINGS)
-if(MSVC)
-    target_compile_options(rnnoise PRIVATE /W0)
-endif()
-
-link_directories(
-    ${CMAKE_CURRENT_SOURCE_DIR}/redist/msvc_lib
-    ${FFMPEG_ROOT}/lib
-)
 
 # 1. COM DLL драйвер виртуальной камеры и микрофона
 add_library(NativeMFVirtualCam SHARED
@@ -104,11 +109,18 @@ target_link_libraries(NativeMFVirtualCam PRIVATE
     shlwapi
     strmiids
 )
+if(CMAKE_SIZEOF_VOID_P EQUAL 4)
+    set(VCAM_DRIVER_OUTPUT_NAME "VirtualCam32")
+else()
+    set(VCAM_DRIVER_OUTPUT_NAME "VirtualCam")
+endif()
+
 set_target_properties(NativeMFVirtualCam PROPERTIES
-    OUTPUT_NAME "VirtualCam"
+    OUTPUT_NAME "${VCAM_DRIVER_OUTPUT_NAME}"
     MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
 )
 
+if(NOT VCAM_DRIVER_ONLY)
 # 2. Исполняемый файл приложения (GUI + стример + локальный HTTP + аудио)
 add_executable(VirtualCamNative
     src/main.cpp
@@ -233,4 +245,5 @@ add_test(NAME VirtualCamUnitTests COMMAND VirtualCamTests)
 find_program(NODE_EXECUTABLE node)
 if(NODE_EXECUTABLE)
     add_test(NAME WebCoreUnitTests COMMAND ${NODE_EXECUTABLE} "${CMAKE_CURRENT_SOURCE_DIR}/tests/web_core_test.js")
+endif()
 endif()

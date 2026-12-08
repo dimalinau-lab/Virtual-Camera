@@ -47,16 +47,22 @@ inline std::filesystem::path getExpectedVirtualCamDllPath() {
     return std::filesystem::path(exePath).parent_path() / L"VirtualCam.dll";
 }
 
-inline bool isComDllRegisteredToPath(const std::wstring& categoryInstanceSubkey, const std::wstring& clsidStr, const std::filesystem::path& expectedDllPath) {
+inline std::filesystem::path getExpectedVirtualCam32DllPath() {
+    wchar_t exePath[MAX_PATH];
+    if (!GetModuleFileNameW(nullptr, exePath, MAX_PATH)) return {};
+    return std::filesystem::path(exePath).parent_path() / L"VirtualCam32.dll";
+}
+
+inline bool isComDllRegisteredToPath(const std::wstring& categoryInstanceSubkey, const std::wstring& clsidStr, const std::filesystem::path& expectedDllPath, REGSAM wowFlag = KEY_WOW64_64KEY) {
     HKEY hCatKey = nullptr;
-    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, categoryInstanceSubkey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hCatKey) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_CLASSES_ROOT, categoryInstanceSubkey.c_str(), 0, KEY_READ | wowFlag, &hCatKey) != ERROR_SUCCESS) {
         return false;
     }
     RegCloseKey(hCatKey);
 
     std::wstring inprocKey = L"SOFTWARE\\Classes\\CLSID\\" + clsidStr + L"\\InprocServer32";
     HKEY hInproc = nullptr;
-    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, inprocKey.c_str(), 0, KEY_READ | KEY_WOW64_64KEY, &hInproc) != ERROR_SUCCESS) {
+    if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, inprocKey.c_str(), 0, KEY_READ | wowFlag, &hInproc) != ERROR_SUCCESS) {
         return false;
     }
 
@@ -120,6 +126,54 @@ inline bool isMicRegistered() {
     return isComDllRegisteredToPath(catSubkey, SZ_CLSID_VirtualCamNativeMic, expectedDll);
 }
 
+inline bool isCamera32Registered() {
+    std::filesystem::path expectedDll = getExpectedVirtualCam32DllPath();
+    std::error_code ec;
+    if (expectedDll.empty() || !std::filesystem::exists(expectedDll, ec)) return true;
+    std::wstring catSubkey = std::wstring(L"CLSID\\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\\Instance\\") + SZ_CLSID_NativeVirtualCam;
+    return isComDllRegisteredToPath(catSubkey, SZ_CLSID_NativeVirtualCam, expectedDll, KEY_WOW64_32KEY);
+}
+
+inline bool isMic32Registered() {
+    std::filesystem::path expectedDll = getExpectedVirtualCam32DllPath();
+    std::error_code ec;
+    if (expectedDll.empty() || !std::filesystem::exists(expectedDll, ec)) return true;
+    std::wstring catSubkey = std::wstring(L"CLSID\\{33D9A762-90C8-11d0-BD43-00A0C911CE86}\\Instance\\") + SZ_CLSID_VirtualCamNativeMic;
+    return isComDllRegisteredToPath(catSubkey, SZ_CLSID_VirtualCamNativeMic, expectedDll, KEY_WOW64_32KEY);
+}
+
+inline bool registerVirtualCam32Dll() {
+    std::filesystem::path dllPath = getExpectedVirtualCam32DllPath();
+    std::error_code ec;
+    if (dllPath.empty() || !std::filesystem::exists(dllPath, ec)) return true;
+
+    wchar_t sysWowDir[MAX_PATH] = {};
+    UINT len = GetSystemWow64DirectoryW(sysWowDir, MAX_PATH);
+    std::filesystem::path regsvrPath;
+    if (len > 0 && len < MAX_PATH) {
+        regsvrPath = std::filesystem::path(sysWowDir) / L"regsvr32.exe";
+    } else {
+        wchar_t winDir[MAX_PATH] = {};
+        if (GetWindowsDirectoryW(winDir, MAX_PATH) == 0) return false;
+        regsvrPath = std::filesystem::path(winDir) / L"SysWOW64" / L"regsvr32.exe";
+    }
+    if (!std::filesystem::exists(regsvrPath, ec)) return false;
+
+    std::wstring cmdLine = L"\"" + regsvrPath.wstring() + L"\" /s \"" + dllPath.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    if (!CreateProcessW(regsvrPath.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        return false;
+    }
+    WaitForSingleObject(pi.hProcess, 15000);
+    DWORD exitCode = 1;
+    GetExitCodeProcess(pi.hProcess, &exitCode);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    return exitCode == 0;
+}
+
 inline bool registerVirtualCamDll() {
     std::filesystem::path dllPath = getExpectedVirtualCamDllPath();
     if (dllPath.empty() || !std::filesystem::exists(dllPath)) return false;
@@ -175,5 +229,7 @@ inline bool registerAllDrivers() {
     std::filesystem::path dllPath = getExpectedVirtualCamDllPath();
     if (dllPath.empty()) return false;
 
-    return registerVirtualCamDll();
+    bool ok64 = registerVirtualCamDll();
+    bool ok32 = registerVirtualCam32Dll();
+    return ok64 && ok32;
 }

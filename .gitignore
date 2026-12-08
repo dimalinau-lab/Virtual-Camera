@@ -6,6 +6,7 @@
 android/
 bin/
 build/
+build_x86/
 out/
 installer_output/
 Debug/

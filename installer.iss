@@ -51,6 +51,7 @@ Name: "vbcable"; Description: "Install VB-Audio Virtual Cable (Virtual Microphon
 Source: "bin\VirtualCam.exe"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "bin\VirtualCam.exe"; DestDir: "{app}"; DestName: "VirtualCamNative.exe"; Flags: ignoreversion restartreplace
 Source: "bin\VirtualCam.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
+Source: "bin\VirtualCam32.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 Source: "bin\WebView2Loader.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace
 Source: "bin\onnxruntime.dll"; DestDir: "{app}"; Flags: ignoreversion restartreplace skipifsourcedoesntexist
 Source: "bin\models\*"; DestDir: "{app}\models"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
@@ -103,6 +104,8 @@ Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilen
 Filename: "{tmp}\VC_redist.x64.exe"; Parameters: "/passive /norestart"; Flags: runhidden waituntilterminated; StatusMsg: "Configuring Microsoft Visual C++ 2015-2022 Redistributable..."
 ; Silent registration of 64-bit DirectShow & MediaFoundation Virtual Camera COM filter
 Filename: "regsvr32.exe"; Parameters: "/s ""{app}\VirtualCam.dll"""; Flags: runhidden waituntilterminated; StatusMsg: "Registering DirectShow Virtual Camera Filter..."
+; Silent registration of 32-bit DirectShow Virtual Camera COM filter (for 32-bit browsers/apps)
+Filename: "{syswow64}\regsvr32.exe"; Parameters: "/s ""{app}\VirtualCam32.dll"""; Flags: runhidden waituntilterminated; Check: FileExists(ExpandConstant('{app}\VirtualCam32.dll')); StatusMsg: "Registering 32-bit DirectShow Virtual Camera Filter..."
 ; Optional installation of VB-Audio Virtual Cable driver
 Filename: "{tmp}\driver\VBCABLE_Setup_x64.exe"; Parameters: "-i -h"; Flags: runhidden waituntilterminated; Tasks: vbcable; StatusMsg: "Installing VB-Audio Virtual Cable..."
 ; Allow inbound UDP 8888 for QR Pairing & LAN device discovery
@@ -113,4 +116,5 @@ Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChang
 [UninstallRun]
 ; Silent unregistration of COM Virtual Camera filter
 Filename: "regsvr32.exe"; Parameters: "/u /s ""{app}\VirtualCam.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregVirtualCamDll"
+Filename: "{syswow64}\regsvr32.exe"; Parameters: "/u /s ""{app}\VirtualCam32.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregVirtualCam32Dll"
 Filename: "netsh.exe"; Parameters: "advfirewall firewall delete rule name=""VirtualCam LAN & QR Discovery (UDP 8888)"""; Flags: runhidden waituntilterminated; RunOnceId: "RemoveVcamFirewallRule"

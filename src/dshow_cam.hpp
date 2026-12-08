@@ -1034,7 +1034,7 @@ inline void DShowPin::StartStreaming() {
     }
     if (m_pSharedBuffer && m_isWritableView) {
         auto* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pSharedBuffer);
-        InterlockedIncrement(&hdr->activeReaders);
+        InterlockedIncrement(reinterpret_cast<volatile LONG*>(&hdr->activeReaders));
         m_countedReader = true;
     }
     m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, MF_VCAM_EVENT_NAME);
@@ -1176,7 +1176,7 @@ inline void DShowPin::StreamingLoop() {
             }
             if (m_pSharedBuffer && m_isWritableView && !m_countedReader) {
                 auto* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pSharedBuffer);
-                InterlockedIncrement(&hdr->activeReaders);
+                InterlockedIncrement(reinterpret_cast<volatile LONG*>(&hdr->activeReaders));
                 m_countedReader = true;
             }
         }

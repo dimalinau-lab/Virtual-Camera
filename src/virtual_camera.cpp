@@ -122,7 +122,7 @@ void VirtualCamMediaStream::setReaderActive(bool active) {
     if (!m_pSharedBuffer || !m_isWritableView) return;
     auto* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pSharedBuffer);
     if (active && !m_countedReader) {
-        InterlockedIncrement(&hdr->activeReaders);
+        InterlockedIncrement(reinterpret_cast<volatile LONG*>(&hdr->activeReaders));
         m_countedReader = true;
     } else if (!active && m_countedReader) {
         for (;;) {
@@ -203,7 +203,7 @@ STDMETHODIMP VirtualCamMediaStream::GetStreamDescriptor(IMFStreamDescriptor** pp
     return m_streamDescriptor.CopyTo(ppStreamDescriptor);
 }
 
-STDMETHODIMP VirtualCamMediaStream::SetCurrentMediaType(IMFMediaType* pType) {
+HRESULT VirtualCamMediaStream::SetCurrentMediaType(IMFMediaType* pType) {
     if (!pType) return E_POINTER;
     std::lock_guard<std::mutex> lock(m_streamMutex);
     if (m_isShutdown || !m_streamDescriptor) return MF_E_SHUTDOWN;

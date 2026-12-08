@@ -14,11 +14,19 @@
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "strmiids.lib")
 
+#ifdef _WIN64
 #pragma comment(linker, "/EXPORT:DllGetClassObject,PRIVATE")
 #pragma comment(linker, "/EXPORT:DllCanUnloadNow,PRIVATE")
 #pragma comment(linker, "/EXPORT:DllRegisterServer,PRIVATE")
 #pragma comment(linker, "/EXPORT:DllUnregisterServer,PRIVATE")
 #pragma comment(linker, "/EXPORT:GetVirtualCamDriverVersion,PRIVATE")
+#else
+#pragma comment(linker, "/EXPORT:DllGetClassObject=_DllGetClassObject@12,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllCanUnloadNow=_DllCanUnloadNow@0,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllRegisterServer=_DllRegisterServer@0,PRIVATE")
+#pragma comment(linker, "/EXPORT:DllUnregisterServer=_DllUnregisterServer@0,PRIVATE")
+#pragma comment(linker, "/EXPORT:GetVirtualCamDriverVersion=_GetVirtualCamDriverVersion@0,PRIVATE")
+#endif
 
 extern "C" const char* __stdcall GetVirtualCamDriverVersion() {
     return VIRTUALCAM_VERSION;
@@ -252,8 +260,10 @@ STDAPI DllUnregisterServer(void) {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\\Instance\\Native High-Speed Cam");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
+#ifdef _WIN64
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
+#endif
 
     // Зачистка реестра для микрофона
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\Instance\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
@@ -262,13 +272,6 @@ STDAPI DllUnregisterServer(void) {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\Instance\\VirtualCam Native Microphone");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
-
-#ifdef _WIN64
-    // Удаляем устаревшие 32-битные записи в WOW6432Node при 64-битной регистрации
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
-    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
-#endif
 
     if (didCoInit) CoUninitialize();
     return S_OK;
@@ -280,15 +283,21 @@ STDAPI DllRegisterServer(void) {
 
     DllUnregisterServer();
 
+#ifdef _WIN64
+    constexpr REGSAM kRegViewFlag = KEY_WOW64_64KEY;
+#else
+    constexpr REGSAM kRegViewFlag = KEY_WOW64_32KEY;
+#endif
+
     auto regInproc = [&](HKEY root, const wchar_t* subkey, const wchar_t* friendlyName) -> LSTATUS {
         HKEY hKey = nullptr;
-        LSTATUS st = RegCreateKeyExW(root, subkey, 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY, nullptr, &hKey, nullptr);
+        LSTATUS st = RegCreateKeyExW(root, subkey, 0, nullptr, 0, KEY_WRITE | kRegViewFlag, nullptr, &hKey, nullptr);
         if (st != ERROR_SUCCESS) return st;
 
         st = RegSetValueExW(hKey, nullptr, 0, REG_SZ, (const BYTE*)friendlyName, (DWORD)((wcslen(friendlyName) + 1) * sizeof(wchar_t)));
         if (st == ERROR_SUCCESS) {
             HKEY hInproc = nullptr;
-            st = RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, 0, KEY_WRITE | KEY_WOW64_64KEY, nullptr, &hInproc, nullptr);
+            st = RegCreateKeyExW(hKey, L"InprocServer32", 0, nullptr, 0, KEY_WRITE | kRegViewFlag, nullptr, &hInproc, nullptr);
             if (st == ERROR_SUCCESS) {
                 st = RegSetValueExW(hInproc, nullptr, 0, REG_SZ, (const BYTE*)szModule, (DWORD)((wcslen(szModule) + 1) * sizeof(wchar_t)));
                 if (st == ERROR_SUCCESS) {
@@ -317,7 +326,8 @@ STDAPI DllRegisterServer(void) {
     StringCchPrintfW(camKeyHKCR, 256, L"CLSID\\%s", camClsidStr);
     regInproc(HKEY_CLASSES_ROOT, camKeyHKCR, camFriendlyName);
 
-    // 1.0b. Регистрация Win11 Media Foundation COM-источника (без добавления в DirectShow-категорию)
+#ifdef _WIN64
+    // 1.0b. Регистрация Win11 Media Foundation COM-источника (без добавления в DirectShow-категорию, только x64)
     const wchar_t* mfClsidStr = SZ_CLSID_Win11MFVirtualCam;
     const wchar_t* mfFriendlyName = L"VirtualCam Win11 Camera";
 
@@ -332,6 +342,7 @@ STDAPI DllRegisterServer(void) {
     wchar_t mfKeyHKCR[256];
     StringCchPrintfW(mfKeyHKCR, 256, L"CLSID\\%s", mfClsidStr);
     regInproc(HKEY_CLASSES_ROOT, mfKeyHKCR, mfFriendlyName);
+#endif
 
     // 1.1. Регистрация виртуального микрофона
     const wchar_t* micClsidStr = L"{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}";
