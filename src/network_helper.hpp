@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <mutex>
 #include <chrono>
+#include <cwctype>
 
 #pragma comment(lib, "iphlpapi.lib")
 #pragma comment(lib, "ws2_32.lib")
@@ -73,27 +74,74 @@ inline std::string getPrimaryLocalIp() {
         return s_cachedIp;
     }
 
-    char hostName[256] = {0};
-    if (gethostname(hostName, sizeof(hostName)) == 0) {
-        addrinfo hints{};
-        hints.ai_family = AF_INET;
-        hints.ai_socktype = SOCK_STREAM;
-        addrinfo* res = nullptr;
-        if (getaddrinfo(hostName, nullptr, &hints, &res) == 0) {
-            for (addrinfo* p = res; p != nullptr; p = p->ai_next) {
-                sockaddr_in* sin = reinterpret_cast<sockaddr_in*>(p->ai_addr);
-                char ipStr[INET_ADDRSTRLEN] = {0};
+    auto isVirtualOrTunnel = [](const wchar_t* friendly, const wchar_t* desc) -> bool {
+        auto containsCi = [](const wchar_t* hay, const wchar_t* needle) -> bool {
+            if (!hay || !needle) return false;
+            std::wstring h(hay), n(needle);
+            for (auto& c : h) c = static_cast<wchar_t>(towlower(c));
+            for (auto& c : n) c = static_cast<wchar_t>(towlower(c));
+            return h.find(n) != std::wstring::npos;
+        };
+        const wchar_t* bad[] = {
+            L"vethernet", L"hyper-v", L"wsl", L"virtual", L"vmware", L"vbox",
+            L"tun", L"tap", L"wireguard", L"xray", L"sing-box", L"openvpn",
+            L"tailscale", L"zerotier", L"hamachi", L"radmin", L"docker"
+        };
+        for (const wchar_t* kw : bad) {
+            if (containsCi(friendly, kw) || containsCi(desc, kw)) return true;
+        }
+        return false;
+    };
+
+    std::string bestIp;
+    int bestScore = -1;
+
+    ULONG outBufLen = 32768;
+    std::vector<BYTE> buf(outBufLen);
+    PIP_ADAPTER_ADDRESSES pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+    ULONG flags = GAA_FLAG_INCLUDE_GATEWAYS | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
+    DWORD dwRetVal = GetAdaptersAddresses(AF_INET, flags, nullptr, pAddresses, &outBufLen);
+    if (dwRetVal == ERROR_BUFFER_OVERFLOW) {
+        buf.resize(outBufLen);
+        pAddresses = reinterpret_cast<IP_ADAPTER_ADDRESSES*>(buf.data());
+        dwRetVal = GetAdaptersAddresses(AF_INET, flags, nullptr, pAddresses, &outBufLen);
+    }
+
+    if (dwRetVal == NO_ERROR) {
+        for (PIP_ADAPTER_ADDRESSES pCurr = pAddresses; pCurr != nullptr; pCurr = pCurr->Next) {
+            if (pCurr->OperStatus != IfOperStatusUp) continue;
+            if (pCurr->IfType == IF_TYPE_SOFTWARE_LOOPBACK || pCurr->IfType == IF_TYPE_TUNNEL) continue;
+            const bool virt = isVirtualOrTunnel(pCurr->FriendlyName, pCurr->Description);
+            const bool hasGw = (pCurr->FirstGatewayAddress != nullptr);
+
+            for (PIP_ADAPTER_UNICAST_ADDRESS pUni = pCurr->FirstUnicastAddress; pUni != nullptr; pUni = pUni->Next) {
+                if (!pUni->Address.lpSockaddr || pUni->Address.lpSockaddr->sa_family != AF_INET) continue;
+                auto* sin = reinterpret_cast<sockaddr_in*>(pUni->Address.lpSockaddr);
+                char ipStr[INET_ADDRSTRLEN] = { 0 };
                 inet_ntop(AF_INET, &(sin->sin_addr), ipStr, sizeof(ipStr));
                 std::string s(ipStr);
-                if (s != "127.0.0.1" && s.rfind("169.254.", 0) != 0) {
-                    freeaddrinfo(res);
-                    s_cachedIp = s;
-                    s_lastIpTime = now;
-                    return s_cachedIp;
+                if (s == "127.0.0.1" || s.rfind("169.254.", 0) == 0) continue;
+
+                int score = 10;
+                if (!virt) score += 50;
+                if (hasGw) score += 30;
+                if (pCurr->IfType == IF_TYPE_IEEE80211) score += 25;
+                else if (pCurr->IfType == IF_TYPE_ETHERNET_CSMACD) score += 20;
+                if (s.rfind("192.168.", 0) == 0) score += 20;
+                else if (s.rfind("10.", 0) == 0) score += 10;
+
+                if (score > bestScore) {
+                    bestScore = score;
+                    bestIp = s;
                 }
             }
-            freeaddrinfo(res);
         }
+    }
+
+    if (!bestIp.empty()) {
+        s_cachedIp = bestIp;
+        s_lastIpTime = now;
+        return s_cachedIp;
     }
     if (!s_cachedIp.empty()) return s_cachedIp;
     return "127.0.0.1";

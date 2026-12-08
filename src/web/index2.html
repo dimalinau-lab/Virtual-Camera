@@ -428,12 +428,22 @@
                     class="border-t border-white/5 mt-1.5 pt-2 pb-1 px-3 flex justify-between items-center text-[10px]">
                     <span data-i18n="pairedDevicesTitle"
                         class="text-zinc-400 font-medium">Saved devices:</span>
-                    <button type="button" onclick="openPairedModal()"
-                        class="text-koko-red hover:text-red-400 font-bold tracking-wide transition-colors"
-                        data-i18n="managePaired">Manage</button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="VcamCore.openQrPairModal()"
+                            class="text-emerald-400 hover:text-emerald-300 font-bold tracking-wide transition-colors">QR</button>
+                        <button type="button" onclick="openPairedModal()"
+                            class="text-koko-red hover:text-red-400 font-bold tracking-wide transition-colors"
+                            data-i18n="managePaired">Manage</button>
+                    </div>
                 </div>
             </div>
         </div>
+
+        <!-- QUICK QR PAIR BUTTON -->
+        <button type="button" onclick="VcamCore.openQrPairModal()" title="Быстрое подключение по QR-коду"
+            class="flex items-center justify-center px-3 h-10 rounded-full bg-white/5 hover:bg-white/10 text-emerald-400 text-xs font-bold border border-white/10 transition-colors">
+            QR
+        </button>
 
         <!-- QUICK CONTROLS DURING STREAM (Hidden when disconnected) -->
         <div id="liveStreamControls" class="hidden flex items-center gap-2">
@@ -703,6 +713,92 @@
 
             <!-- ВКЛАДКА 2: STUDIO & AI -->
             <div id="tabStudio" class="hidden flex-col gap-4">
+                <!-- ЭФФЕКТЫ КАДРА И ВТОРАЯ КАМЕРА -->
+                <div class="bg-zinc-900/90 rounded-2xl p-4 border border-white/10 shadow-2xl flex flex-col gap-3 backdrop-blur-md">
+                    <div class="flex items-center justify-between pb-2 border-b border-white/10">
+                        <span class="text-xs font-semibold text-zinc-200">Эффекты кадра и вторая камера</span>
+                        <span class="text-[10px] font-medium text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">Без задержки</span>
+                    </div>
+
+                    <!-- Размытие фона по контуру человека -->
+                    <div class="flex flex-col gap-2">
+                        <div class="flex items-center justify-between">
+                            <span class="text-xs text-zinc-300 font-medium">Размытие фона</span>
+                            <label class="inline-flex items-center cursor-pointer">
+                                <input type="checkbox" id="chkBgBlur" class="sr-only peer"
+                                    onchange="VcamCore.updateBgBlur(this.checked, document.getElementById('rngBgBlur').value)">
+                                <div class="w-9 h-5 bg-zinc-700 rounded-full peer peer-checked:bg-rose-500 relative after:content-[''] after:absolute after:top-0.5 after:left-0.5 after:bg-white after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:after:translate-x-4"></div>
+                            </label>
+                        </div>
+                        <div class="flex items-center gap-2">
+                            <span class="text-[10px] text-zinc-400 w-10">Сила</span>
+                            <input type="range" id="rngBgBlur" min="1" max="10" value="5" class="flex-1 accent-rose-500 h-1.5"
+                                oninput="document.getElementById('valBgBlur').textContent=this.value; if(document.getElementById('chkBgBlur').checked) VcamCore.updateBgBlur(true, this.value)">
+                            <span id="valBgBlur" class="text-[11px] font-mono text-zinc-300 w-5 text-right">5</span>
+                        </div>
+                    </div>
+
+                    <!-- Заглушка «Скоро вернусь», рамка и водяной знак -->
+                    <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                        <div class="grid grid-cols-2 gap-2">
+                            <button type="button" id="btnOverlayBrb" data-active="0"
+                                onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('bg-rose-600',a==='1'); this.classList.toggle('text-white',a==='1'); VcamCore.updateOverlay({brb:a==='1'})"
+                                class="h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-zinc-200 transition-colors">
+                                Скоро вернусь
+                            </button>
+                            <button type="button" id="btnOverlayBorder" data-active="0"
+                                onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('bg-cyan-600',a==='1'); this.classList.toggle('text-white',a==='1'); VcamCore.updateOverlay({border:a==='1'})"
+                                class="h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-zinc-200 transition-colors">
+                                Рамка камеры
+                            </button>
+                        </div>
+                        <div class="flex gap-1.5">
+                            <input type="text" id="inpOverlayWatermark" maxlength="48" placeholder="Текст или водяной знак в кадре..."
+                                class="flex-1 h-8 px-2.5 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500">
+                            <button type="button"
+                                onclick="VcamCore.updateOverlay({text: document.getElementById('inpOverlayWatermark').value})"
+                                class="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors">
+                                ОК
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Дополнительные камеры (телефоны по Wi-Fi и камеры ПК — любое количество слоёв) -->
+                    <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
+                        <div class="flex items-center justify-between gap-1.5">
+                            <span class="text-xs text-zinc-200 font-semibold">Дополнительные камеры</span>
+                            <div class="flex items-center gap-1">
+                                <button type="button" id="btnSceneLock" title="Заблокировать сцену (скрыть рамки на превью)"
+                                    onclick="VcamCore.toggleSceneLock()"
+                                    class="h-6 px-2 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 transition-colors">🔓 Сцена</button>
+                                <button type="button" title="Обновить список телефонов и камер ПК"
+                                    onclick="VcamCore.loadExtraCameraSources(document.getElementById('selExtraCamSource')); VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), false)"
+                                    class="h-6 px-2 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 transition-colors">↻</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <select id="selExtraCamSource"
+                                onfocus="if(this.options.length<=1) VcamCore.loadExtraCameraSources(this)"
+                                class="flex-1 h-8 px-2 rounded-xl bg-black/40 border border-white/10 text-[11px] text-zinc-200 min-w-0">
+                                <option value="">Выберите телефон или камеру ПК...</option>
+                            </select>
+                            <button type="button"
+                                onclick="VcamCore.addExtraCameraFromUi(document.getElementById('selExtraCamSource'), document.getElementById('extraCamerasList'), false)"
+                                class="h-8 px-3 rounded-xl bg-emerald-600/80 hover:bg-emerald-500 text-xs font-semibold text-white shrink-0 transition-colors">+ Добавить</button>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <input type="text" id="inpExtraPhoneIp" placeholder="Или IP доп. телефона (напр. 192.168.1.192)"
+                                class="flex-1 h-7 px-2.5 rounded-lg bg-black/40 border border-white/10 text-[11px] text-zinc-200 placeholder-zinc-500 min-w-0">
+                            <button type="button" title="Подключить дополнительный телефон по IP"
+                                onclick="VcamCore.addExtraPhoneByIp(document.getElementById('inpExtraPhoneIp'), document.getElementById('extraCamerasList'), false)"
+                                class="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white shrink-0 transition-colors">+ IP</button>
+                        </div>
+                        <div id="extraCamerasList" class="flex flex-col gap-1.5">
+                            <div class="text-[11px] text-zinc-500 text-center py-1.5">Дополнительные камеры не добавлены</div>
+                        </div>
+                    </div>
+                </div>
+
                 <!-- STUDIO OPTICS & PRO COLOR GRADING (Phase 3) -->
                 <div
                     class="bg-zinc-900/90 rounded-2xl p-4 border border-white/10 shadow-2xl flex flex-col gap-3.5 backdrop-blur-md">
@@ -1308,7 +1404,7 @@
 
                     <div class="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
                         <div class="flex flex-col">
-                            <span class="text-zinc-400">Версия: <span id="appCurrentVersionBadge" class="text-white font-mono font-semibold">v3.0.0</span></span>
+                            <span class="text-zinc-400">Версия: <span id="appCurrentVersionBadge" class="text-white font-mono font-semibold">v3.3.0</span></span>
                             <span id="updateCheckStatusText" class="text-[11px] text-zinc-500 mt-0.5">Обновления проверяются автоматически</span>
                         </div>
                         <button type="button" id="btnManualCheckUpdate" onclick="manualCheckUpdate()"
@@ -1733,7 +1829,12 @@
             else if (type === 'troll') dotColor = 'bg-purple-400 shadow-[0_0_8px_rgba(168,85,247,0.8)]';
 
             toast.className = 'pointer-events-auto flex items-center gap-2.5 px-4 py-2 bg-zinc-900/90 backdrop-blur-xl border border-white/10 rounded-full text-xs font-medium text-white shadow-2xl transition-all duration-200 transform -translate-y-2 opacity-0';
-            toast.innerHTML = `<span class="w-2 h-2 rounded-full ${dotColor}"></span><span>${msg}</span>`;
+            const dotEl = document.createElement('span');
+            dotEl.className = `w-2 h-2 rounded-full ${dotColor}`;
+            const textEl = document.createElement('span');
+            textEl.textContent = String(msg ?? '');
+            toast.appendChild(dotEl);
+            toast.appendChild(textEl);
             container.appendChild(toast);
 
             requestAnimationFrame(() => {
@@ -2056,7 +2157,23 @@
                     // HUD телеметрия обновляется напрямую через текстовые бейджи без тяжелых GPU canvas readback
                 } else {
                     if (activeConnectionMode !== 'none') {
-                        setConnected(false);
+                        setConnected(false, null, !!(t && t.canvas_active));
+                    }
+                    // Автономный показ превью (доп. камеры / «Скоро вернусь») без блокировки кнопки подключения
+                    if (t && t.canvas_active) {
+                        if (videoStream && videoStream.classList.contains('hidden')) {
+                            videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
+                            videoStream.classList.remove('hidden');
+                            videoStream.style.opacity = '1';
+                        }
+                        if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
+                    } else if (activeConnectionMode === 'none') {
+                        if (videoStream && !videoStream.classList.contains('hidden')) {
+                            videoStream.classList.add('hidden');
+                            videoStream.style.opacity = '0';
+                            videoStream.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+                        }
+                        if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                     }
                 }
             } catch (e) {
@@ -2082,6 +2199,13 @@
                     }
                     if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
                     if (typeof pollPhoneStatus === 'function') pollPhoneStatus();
+                } else if (t && t.canvas_active) {
+                    if (videoStream) {
+                        videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
+                        videoStream.classList.remove('hidden');
+                        videoStream.style.opacity = '1';
+                    }
+                    if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
                 }
             } catch (_) {}
         };
@@ -2357,7 +2481,7 @@
             });
         }
 
-        function setConnected(connected, mode = null) {
+        function setConnected(connected, mode = null, keepPreview = false) {
             if (btnDisconnect) btnDisconnect.disabled = !connected;
             const dict = translations[currentLang];
 
@@ -2416,13 +2540,15 @@
                 const dock = document.getElementById('capsuleDock');
                 if (dock) { dock.style.opacity = '1'; dock.style.pointerEvents = 'auto'; }
 
-                if (videoStream) {
-                    videoStream.removeAttribute('src');
-                    videoStream.src = "";
-                    videoStream.classList.add('hidden');
-                    videoStream.classList.remove('opacity-100');
+                if (!keepPreview) {
+                    if (videoStream) {
+                        videoStream.removeAttribute('src');
+                        videoStream.src = "";
+                        videoStream.classList.add('hidden');
+                        videoStream.classList.remove('opacity-100');
+                    }
+                    if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                 }
-                if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                 if (statsHud) statsHud.classList.add('hidden');
                 if (statusDot) {
                     statusDot.classList.replace('bg-emerald-500', 'bg-red-500');
@@ -4100,6 +4226,10 @@
 
             try {
                 await fetch('http://127.0.0.1:8000/api/reset_config', { method: 'POST' });
+                if (window.VcamCore) {
+                    VcamCore.syncStudioEffectsFromConfig({ bg_blur_enabled: false, bg_blur_strength: 4, overlay_border: false, overlay_watermark: '', reset_brb: true });
+                    VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), false);
+                }
             } catch (e) { }
 
             localStorage.removeItem('vcam_user_settings');

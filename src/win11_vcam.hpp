@@ -88,7 +88,7 @@ public:
             VcnVirtualCamLifetime_Session,
             VcnVirtualCamAccess_CurrentUser,
             friendlyName,
-            SZ_CLSID_NativeVirtualCam,
+            SZ_CLSID_Win11MFVirtualCam,
             nullptr,
             0,
             &vcam

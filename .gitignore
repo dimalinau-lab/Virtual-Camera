@@ -93,7 +93,7 @@ skills-lock.json
 
 # --- Release & Automation Scripts ---
 *.ps1
-installer.iss
+!package_release.ps1
 RELEASE_NOTES_*.md
 
 # --- Design Drafts & Showcases ---
@@ -101,8 +101,7 @@ docs/images/logo_v*
 docs/images/logos_showcase.png
 *.apk
 
-# --- Tests & Documentation Diagrams ---
-test/
+# --- Documentation Diagrams ---
 docs/diagrams/
 
 

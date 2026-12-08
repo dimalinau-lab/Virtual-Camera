@@ -36,6 +36,15 @@ public:
         // Windows Default communication/recording device
         list.push_back({ "default", "🎙️ Default Windows Microphone", true, "mic" });
 
+        struct ScopedComInit {
+            bool needUninit = false;
+            ScopedComInit() {
+                HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                needUninit = (hrCo == S_OK || hrCo == S_FALSE);
+            }
+            ~ScopedComInit() { if (needUninit) CoUninitialize(); }
+        } comGuard;
+
         IMMDeviceEnumerator* pEnum = nullptr;
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
             __uuidof(IMMDeviceEnumerator), (void**)&pEnum);
@@ -104,6 +113,15 @@ public:
         std::vector<WasapiDeviceInfo> list;
         // DirectShow Virtual Microphone only (Default - routes phone audio into virtual PC microphone for Discord/Games)
         list.push_back({ "vcam_only", "🎙️ Встроенный микрофон VirtualCam (для Discord / Игр / OBS)", true, "mic" });
+
+        struct ScopedComInit {
+            bool needUninit = false;
+            ScopedComInit() {
+                HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+                needUninit = (hrCo == S_OK || hrCo == S_FALSE);
+            }
+            ~ScopedComInit() { if (needUninit) CoUninitialize(); }
+        } comGuard;
 
         IMMDeviceEnumerator* pEnum = nullptr;
         HRESULT hr = CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,

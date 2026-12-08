@@ -576,12 +576,24 @@ inline void VirtualAudioPin::StartStreaming() {
     m_streamThread = std::thread(&VirtualAudioPin::workerLoop, this);
 }
 inline void VirtualAudioPin::StopStreaming() {
-    m_streaming.store(false);
-    if (m_streamThread.joinable()) {
-        m_streamThread.join();
+    std::thread threadToJoin;
+    IMemAllocator* allocToDecommit = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(m_pinMutex);
+        m_streaming.store(false);
+        if (m_streamThread.joinable()) {
+            threadToJoin = std::move(m_streamThread);
+        }
+        allocToDecommit = m_allocator;
+        if (allocToDecommit) allocToDecommit->AddRef();
     }
-    std::lock_guard<std::mutex> lock(m_pinMutex);
-    if (m_allocator) m_allocator->Decommit();
+    if (allocToDecommit) {
+        allocToDecommit->Decommit();
+        allocToDecommit->Release();
+    }
+    if (threadToJoin.joinable()) {
+        threadToJoin.join();
+    }
 }
 inline STDMETHODIMP VirtualAudioPin::QueryPinInfo(PIN_INFO* pInfo) {
     if (!pInfo) return E_POINTER;

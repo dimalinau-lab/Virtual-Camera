@@ -241,7 +241,7 @@ const translations = {
         langTitle: "Мовний модуль",
         phoneStreamSettings: "Параметри матриці", phoneRes: "Роздільна здатність", phoneFps: "Частота кадрів", phoneBitrate: "Бітрейт",
         interp60FpsTitle: "Інтерполяція 60 FPS (ПК GPU)", interp60FpsDesc: "Подвоєння кадрів до 60 FPS на GPU",
-        btnSwitchCam: "Камера", btnTorch: "Ліхтар", btnBlackout: "Екран",
+        btnSwitchCam: "Камера", camBack: "Основна", camFront: "Фронтальна", btnTorch: "Ліхтар", btnBlackout: "Екран",
         fpsLimitWarn: "60 FPS недоступно для 4K", fpsFrontLimitWarn: "Фронтальна камера апаратно обмежена 30 FPS. Для 60 FPS перемкніться на основну камеру.", mirror: "Віддзеркалити",
         flip180: "Поворот 180°",
         orientationTitle: "Орієнтація кадру", orientationVertical: "Портрет", orientationHorizontal: "Горизонт",

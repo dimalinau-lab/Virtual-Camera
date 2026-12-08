@@ -14,6 +14,8 @@ NvdecDecoder::NvdecDecoder() {
 
 NvdecDecoder::~NvdecDecoder() {
     cleanup();
+    m_initD3dContext.Reset();
+    m_initD3dDevice.Reset();
 }
 
 static enum AVPixelFormat get_hw_format(AVCodecContext* ctx, const enum AVPixelFormat* pix_fmts) {
@@ -53,38 +55,64 @@ bool NvdecDecoder::init(
 
 bool NvdecDecoder::fallbackToSoftware() {
     if (!m_isHwAccel) return false;
-    ID3D11Device* dev = m_initD3dDevice;
-    ID3D11DeviceContext* ctx = m_initD3dContext;
+    auto dev = m_initD3dDevice;
+    auto ctx = m_initD3dContext;
     std::recursive_mutex* mtx = m_sharedMutex;
     std::vector<uint8_t> savedCfg = m_lastConfigNalu;
+    size_t savedCfgSize = m_lastConfigNaluSize;
     bool ok = initInternal(false);
     m_initD3dDevice = dev;
     m_initD3dContext = ctx;
     m_sharedMutex = mtx;
     m_lastConfigNalu = std::move(savedCfg);
-    if (ok && !m_lastConfigNalu.empty() && m_codecCtx && m_packet) {
+    m_lastConfigNaluSize = savedCfgSize;
+    if (ok && m_lastConfigNaluSize > 0 && m_lastConfigNalu.size() >= m_lastConfigNaluSize + AV_INPUT_BUFFER_PADDING_SIZE && m_codecCtx && m_packet) {
         m_packet->data = m_lastConfigNalu.data();
-        m_packet->size = static_cast<int>(m_lastConfigNalu.size());
+        m_packet->size = static_cast<int>(m_lastConfigNaluSize);
         avcodec_send_packet(m_codecCtx, m_packet);
     }
     return ok;
 }
 
+bool NvdecDecoder::setCodecId(AVCodecID codecId) {
+    if (codecId != AV_CODEC_ID_HEVC && codecId != AV_CODEC_ID_H264) return false;
+    if (codecId == m_codecId && m_codecCtx != nullptr) return false;
+    m_codecId = codecId;
+    m_lastConfigNalu.clear();
+    m_lastConfigNaluSize = 0;
+    auto dev = m_initD3dDevice;
+    auto ctx = m_initD3dContext;
+    std::recursive_mutex* mtx = m_sharedMutex;
+    bool wantHw = (dev != nullptr && ctx != nullptr);
+    if (!initInternal(wantHw)) {
+        initInternal(false);
+    }
+    m_initD3dDevice = dev;
+    m_initD3dContext = ctx;
+    m_sharedMutex = mtx;
+    return true;
+}
+
 bool NvdecDecoder::onVideoConfig(const uint8_t* data, int size) {
     if (!data || size <= 0) return false;
-    bool changed = !m_lastConfigNalu.empty() &&
-                   (m_lastConfigNalu.size() != static_cast<size_t>(size) ||
-                    memcmp(m_lastConfigNalu.data(), data, static_cast<size_t>(size)) != 0);
-    m_lastConfigNalu.assign(data, data + size);
+    const size_t newSize = static_cast<size_t>(size);
+    bool changed = (m_lastConfigNaluSize > 0) &&
+                   (m_lastConfigNaluSize != newSize ||
+                    memcmp(m_lastConfigNalu.data(), data, newSize) != 0);
+    m_lastConfigNalu.resize(newSize + AV_INPUT_BUFFER_PADDING_SIZE);
+    memcpy(m_lastConfigNalu.data(), data, newSize);
+    memset(m_lastConfigNalu.data() + newSize, 0, AV_INPUT_BUFFER_PADDING_SIZE);
+    m_lastConfigNaluSize = newSize;
     if (!changed) {
         return false;
     }
 
     // Reinitialize codec context cleanly on mid-stream VPS/SPS/PPS (resolution) change
-    ID3D11Device* dev = m_initD3dDevice;
-    ID3D11DeviceContext* ctx = m_initD3dContext;
+    auto dev = m_initD3dDevice;
+    auto ctx = m_initD3dContext;
     std::recursive_mutex* mtx = m_sharedMutex;
     std::vector<uint8_t> savedCfg = m_lastConfigNalu;
+    size_t savedCfgSize = m_lastConfigNaluSize;
     bool wantHw = (dev != nullptr && ctx != nullptr);
     if (!initInternal(wantHw)) {
         initInternal(false);
@@ -93,18 +121,19 @@ bool NvdecDecoder::onVideoConfig(const uint8_t* data, int size) {
     m_initD3dContext = ctx;
     m_sharedMutex = mtx;
     m_lastConfigNalu = std::move(savedCfg);
+    m_lastConfigNaluSize = savedCfgSize;
     return true;
 }
 
 bool NvdecDecoder::initInternal(bool allowHwAccel) {
-    ID3D11Device* sharedD3dDevice = allowHwAccel ? m_initD3dDevice : nullptr;
-    ID3D11DeviceContext* sharedD3dContext = allowHwAccel ? m_initD3dContext : nullptr;
+    auto sharedD3dDevice = allowHwAccel ? m_initD3dDevice : Microsoft::WRL::ComPtr<ID3D11Device>{};
+    auto sharedD3dContext = allowHwAccel ? m_initD3dContext : Microsoft::WRL::ComPtr<ID3D11DeviceContext>{};
     std::recursive_mutex* sharedMutex = m_sharedMutex;
     cleanup();
     m_sharedMutex = sharedMutex;
     m_hwErrorStreak = 0;
 
-    const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_HEVC);
+    const AVCodec* codec = avcodec_find_decoder(m_codecId);
     if (!codec) return false;
 
     m_codecCtx = avcodec_alloc_context3(codec);
@@ -133,9 +162,9 @@ bool NvdecDecoder::initInternal(bool allowHwAccel) {
         if (devRef) {
             auto* hwDevCtx = reinterpret_cast<AVHWDeviceContext*>(devRef->data);
             auto* d3d11Ctx = reinterpret_cast<AVD3D11VADeviceContext*>(hwDevCtx->hwctx);
-            d3d11Ctx->device = sharedD3dDevice;
+            d3d11Ctx->device = sharedD3dDevice.Get();
             sharedD3dDevice->AddRef();
-            d3d11Ctx->device_context = sharedD3dContext;
+            d3d11Ctx->device_context = sharedD3dContext.Get();
             sharedD3dContext->AddRef();
             if (sharedMutex) {
                 d3d11Ctx->lock_ctx = sharedMutex;
@@ -187,12 +216,17 @@ bool NvdecDecoder::initInternal(bool allowHwAccel) {
     m_frame = av_frame_alloc();
     m_swFrame = av_frame_alloc();
     m_packet = av_packet_alloc();
+    if (!m_frame || !m_swFrame || !m_packet) {
+        cleanup();
+        return false;
+    }
 
     return true;
 }
 
 void NvdecDecoder::reinit() {
     m_lastConfigNalu.clear();
+    m_lastConfigNaluSize = 0;
     flush();
 }
 
@@ -242,7 +276,7 @@ void NvdecDecoder::cleanup() {
 }
 
 void NvdecDecoder::decodeNalu(const uint8_t* data, int size, std::function<void(const uint8_t* bgra, int width, int height)> onFrame) {
-    if (!m_codecCtx || !data || size <= 0) return;
+    if (!m_codecCtx || !m_packet || !m_frame || !data || size <= 0) return;
 
     m_packet->data = const_cast<uint8_t*>(data);
     m_packet->size = size;

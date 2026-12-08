@@ -9,13 +9,22 @@
 #include "config_manager.hpp"
 #include "audio_dsp.hpp"
 #include "mf_shared_mem.hpp"
+#include "mf_vcam_writer.hpp"
 #include "d3d11_optics_pipeline.hpp"
 #include "dshow_cam.hpp"
+
+#include <mfapi.h>
+#include <mfidl.h>
+#include <mferror.h>
+#include <wrl/client.h>
 #include "update_manager.hpp"
 #include "debug_logger.hpp"
 #include "tcp_receiver.hpp"
 #include "vcam_idle_card.hpp"
 #include "win11_vcam.hpp"
+#include "stream_crypto.hpp"
+#include "gpu_bg_blur.hpp"
+#include "frame_overlay_pip.hpp"
 
 #define TEST_CHECK(cond) do { if (!(cond)) { std::cerr << "FAILED: " #cond " at line " << __LINE__ << "\n"; std::abort(); } } while (0)
 
@@ -188,24 +197,28 @@ static void testDShowI420NegotiationAndConversion() {
     dshowPin->SetCapabilityCeilingForTest(1280);
     hr = cfg->GetNumberOfCapabilities(&count, &size);
     TEST_CHECK(SUCCEEDED(hr));
-    TEST_CHECK(count == 8);
+    TEST_CHECK(count == 13);
     TEST_CHECK(size == static_cast<int>(sizeof(VIDEO_STREAM_CONFIG_CAPS)));
     getCapDims(0, st, capW, capH);
     TEST_CHECK(st == MEDIASUBTYPE_I420_VCAM && capW == 1280 && capH == 720);
     getCapDims(3, st, capW, capH);
     TEST_CHECK(st == MEDIASUBTYPE_NV12 && capW == 1280 && capH == 720);
     getCapDims(6, st, capW, capH);
+    TEST_CHECK(st == MEDIASUBTYPE_YUY2 && capW == 1280 && capH == 720);
+    getCapDims(9, st, capW, capH);
     TEST_CHECK(st == MEDIASUBTYPE_RGB24 && capW == 1280 && capH == 720);
+    getCapDims(11, st, capW, capH);
+    TEST_CHECK(st == MEDIASUBTYPE_RGB32 && capW == 1280 && capH == 720);
 
     dshowPin->SetCapabilityCeilingForTest(1920);
     hr = cfg->GetNumberOfCapabilities(&count, &size);
-    TEST_CHECK(SUCCEEDED(hr) && count == 11);
+    TEST_CHECK(SUCCEEDED(hr) && count == 18);
     getCapDims(0, st, capW, capH);
     TEST_CHECK(st == MEDIASUBTYPE_I420_VCAM && capW == 1920 && capH == 1080);
 
     dshowPin->SetCapabilityCeilingForTest(3840);
     hr = cfg->GetNumberOfCapabilities(&count, &size);
-    TEST_CHECK(SUCCEEDED(hr) && count == 13);
+    TEST_CHECK(SUCCEEDED(hr) && count == 21);
     getCapDims(0, st, capW, capH);
     TEST_CHECK(st == MEDIASUBTYPE_I420_VCAM && capW == 3840 && capH == 2160);
 
@@ -474,6 +487,571 @@ static void testDriverUpdateAndVersionCheck() {
     }
 }
 
+static void testStreamCryptoAes256Gcm() {
+    StreamCrypto crypto;
+    TEST_CHECK(crypto.initWithToken("test-pairing-token-1234567890"));
+    TEST_CHECK(crypto.isReady());
+
+    const uint8_t aad[16] = { 'M', 'C', 2, 7, 0, 0, 0, 42, 1, 2, 3, 4, 5, 6, 7, 8 };
+    const std::string plain = "Hello VirtualCam AES-256-GCM!";
+    std::vector<uint8_t> enc;
+    TEST_CHECK(crypto.encrypt(reinterpret_cast<const uint8_t*>(plain.data()), plain.size(), aad, sizeof(aad), enc));
+    TEST_CHECK(enc.size() == plain.size() + StreamCrypto::kOverhead);
+
+    std::vector<uint8_t> dec(plain.size());
+    size_t decLen = 0;
+    TEST_CHECK(crypto.decrypt(enc.data(), enc.size(), aad, sizeof(aad), dec.data(), &decLen));
+    TEST_CHECK(decLen == plain.size());
+    TEST_CHECK(std::string(reinterpret_cast<const char*>(dec.data()), decLen) == plain);
+
+    // Tamper 1 byte -> decryption must fail
+    enc.back() ^= 0xFF;
+    TEST_CHECK(!crypto.decrypt(enc.data(), enc.size(), aad, sizeof(aad), dec.data(), &decLen));
+}
+
+static void testGpuBlurAndOverlayPip() {
+    const int w = 320, h = 180;
+    std::vector<uint8_t> nv12(static_cast<size_t>(w) * h * 3 / 2, 128);
+    // Pattern for blur verification
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            nv12[static_cast<size_t>(y) * w + x] = ((x + y) & 8) ? 220 : 40;
+        }
+    }
+
+    auto& blur = GpuBackgroundBlur::instance();
+    blur.setStrength(6);
+    blur.setEnabled(true);
+    blur.applyNv12(nv12.data(), w, h);
+    blur.setEnabled(false);
+
+    auto& ov = FrameOverlayPipCompositor::instance();
+    std::vector<uint8_t> pipSrc(static_cast<size_t>(160) * 90 * 3 / 2, 200);
+    ov.updateSecondaryNv12Frame(pipSrc.data(), 160, 90);
+    ov.setPipEnabled(true);
+    ov.setBorderEnabled(true);
+    ov.setWatermarkText("VirtualCam Pro");
+    ov.applyNv12(nv12.data(), w, h);
+    TEST_CHECK(nv12[0] == 215); // border top-left pixel
+    ov.setBrbMode(true);
+    ov.applyNv12(nv12.data(), w, h);
+    TEST_CHECK(nv12[0] == 16); // full black slate in BRB mode
+    ov.setBrbMode(false);
+    ov.setBorderEnabled(false);
+    ov.setPipEnabled(false);
+    ov.setWatermarkText("");
+}
+
+static void testMultiCameraLayersMainTransformAndPersistence() {
+    auto& ov = FrameOverlayPipCompositor::instance();
+    const int w = 320, h = 180;
+    std::vector<uint8_t> canvas(static_cast<size_t>(w) * h * 3 / 2, 16);
+    memset(canvas.data() + static_cast<size_t>(w) * h, 128, static_cast<size_t>(w) * h / 2);
+    // Simulate a 9:16 vertical main stream in the middle [100..220)
+    for (int y = 0; y < h; ++y) {
+        for (int x = 100; x < 220; ++x) {
+            canvas[static_cast<size_t>(y) * w + x] = 180;
+        }
+    }
+
+    // 1. Main transform (move + free resize)
+    ov.setMainTransform(true, 0.05f, 0.10f, 0.40f, 0.50f);
+    TEST_CHECK(ov.hasMainTransform());
+    ov.applyNv12(canvas.data(), w, h);
+    auto mt = ov.getMainTransform();
+    TEST_CHECK(mt.custom);
+    TEST_CHECK(std::abs(mt.actualW - 0.40f) < 0.02f);
+    TEST_CHECK(std::abs(mt.actualH - 0.50f) < 0.02f);
+    // Pixel inside transformed main rect should be bright (180), pixel far right should be black (16)
+    TEST_CHECK(canvas[static_cast<size_t>(40) * w + 40] == 180);
+    TEST_CHECK(canvas[static_cast<size_t>(40) * w + 300] == 16);
+
+    // 2. Multi-layer extra cameras: auto-orientation + free w/h + Z-order
+    ov.addOrUpdateLayer("t_cam1", "phone", "192.168.1.191", "Phone 1", 0, 28, true);
+    ov.addOrUpdateLayer("t_cam2", "pc", "usb-cam-1", "PC Webcam", 1, 28, true);
+    TEST_CHECK(ov.hasActiveLayers());
+
+    std::vector<uint8_t> src1(static_cast<size_t>(160) * 90 * 3 / 2, 210);
+    std::vector<uint8_t> src2(static_cast<size_t>(160) * 90 * 3 / 2, 110);
+    ov.updateLayerNv12Frame("t_cam1", src1.data(), 160, 90);
+    ov.updateLayerNv12Frame("t_cam2", src2.data(), 160, 90);
+    ov.setLayerAutoOrientation("t_cam1", 90);
+    ov.updateLayerSettings("t_cam1", 1, -1, -1, -1, 0.50f, 0.20f, 0.30f, 0.40f);
+
+    // Z-order: move t_cam1 above t_cam2
+    TEST_CHECK(ov.moveLayerOrder("t_cam1", 1));
+    auto snap = ov.getLayersSnapshot();
+    TEST_CHECK(snap.size() == 2);
+    TEST_CHECK(snap[0].id == "t_cam2" && snap[1].id == "t_cam1");
+    TEST_CHECK(snap[1].rotation == 90);
+    TEST_CHECK(snap[1].customPos && snap[1].customSize);
+
+    ov.applyNv12(canvas.data(), w, h);
+    auto snapAfter = ov.getLayersSnapshot();
+    TEST_CHECK(std::abs(snapAfter[1].rectW - 0.30f) < 0.03f);
+    TEST_CHECK(std::abs(snapAfter[1].rectH - 0.40f) < 0.03f);
+
+    // Cleanup compositor state
+    ov.removeLayer("t_cam1");
+    ov.removeLayer("t_cam2");
+    ov.setMainTransform(false, 0.0f, 0.0f, 1.0f, 1.0f);
+    TEST_CHECK(!ov.hasActiveLayers());
+    TEST_CHECK(!ov.hasMainTransform());
+
+    // 3. ConfigManager serialization includes extra_cameras, main_custom_rect, bg_blur & overlays
+    auto& cm = ConfigManager::instance();
+    cm.setDiskSaveEnabled(false);
+    cm.setBgBlurConfig(true, 7);
+    cm.setOverlayConfig(true, "Studio Cam");
+    cm.setMainTransform(true, 0.12f, 0.08f, 0.55f, 0.70f);
+    cm.setExtraCameras({ { "phone", "192.168.1.192", "Phone 2", true, 2, 30, true, 0.6f, 0.5f, true, 0.25f, 0.35f } });
+    std::string serialized = cm.toPublicJson();
+    TEST_CHECK(serialized.find("\"bg_blur_enabled\": true") != std::string::npos);
+    TEST_CHECK(serialized.find("\"overlay_watermark\": \"Studio Cam\"") != std::string::npos);
+    TEST_CHECK(serialized.find("\"main_custom_rect\": true") != std::string::npos);
+    TEST_CHECK(serialized.find("\"extra_cameras\": [") != std::string::npos);
+    TEST_CHECK(serialized.find("\"192.168.1.192\"") != std::string::npos);
+    // Verify scientific-notation float parsing doesn't truncate 1.5e-05 to 1.5
+    TEST_CHECK(std::abs(ConfigManager::extractFloat("{\"x\": 1.5e-05}", "x", 99.0f) - 0.000015f) < 1e-6f);
+    cm.setExtraCameras({});
+    cm.setMainTransform(false, 0.0f, 0.0f, 1.0f, 1.0f);
+    cm.setBgBlurConfig(false, 4);
+    cm.setOverlayConfig(false, "");
+}
+
+class MockMediaSample : public IMediaSample {
+public:
+    MockMediaSample(long capacity) : m_buf(static_cast<size_t>(capacity), 0), m_capacity(capacity) {}
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IMediaSample) {
+            *ppv = static_cast<IMediaSample*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP GetPointer(BYTE** ppBuffer) override { if (!ppBuffer) return E_POINTER; *ppBuffer = m_buf.data(); return S_OK; }
+    STDMETHODIMP_(long) GetSize(void) override { return m_capacity; }
+    STDMETHODIMP GetTime(REFERENCE_TIME* pTimeStart, REFERENCE_TIME* pTimeEnd) override {
+        if (pTimeStart) *pTimeStart = m_tStart;
+        if (pTimeEnd) *pTimeEnd = m_tEnd;
+        return S_OK;
+    }
+    STDMETHODIMP SetTime(REFERENCE_TIME* pTimeStart, REFERENCE_TIME* pTimeEnd) override {
+        if (pTimeStart) m_tStart = *pTimeStart;
+        if (pTimeEnd) m_tEnd = *pTimeEnd;
+        return S_OK;
+    }
+    STDMETHODIMP IsSyncPoint(void) override { return m_sync ? S_OK : S_FALSE; }
+    STDMETHODIMP SetSyncPoint(BOOL bIsSyncPoint) override { m_sync = bIsSyncPoint; return S_OK; }
+    STDMETHODIMP IsPreroll(void) override { return m_preroll ? S_OK : S_FALSE; }
+    STDMETHODIMP SetPreroll(BOOL bIsPreroll) override { m_preroll = bIsPreroll; return S_OK; }
+    STDMETHODIMP_(long) GetActualDataLength(void) override { return m_actual; }
+    STDMETHODIMP SetActualDataLength(long lLen) override { m_actual = lLen; return S_OK; }
+    STDMETHODIMP GetMediaType(AM_MEDIA_TYPE** ppMediaType) override { (void)ppMediaType; return S_FALSE; }
+    STDMETHODIMP SetMediaType(AM_MEDIA_TYPE* pMediaType) override { (void)pMediaType; return S_OK; }
+    STDMETHODIMP IsDiscontinuity(void) override { return S_FALSE; }
+    STDMETHODIMP SetDiscontinuity(BOOL bDiscontinuity) override { (void)bDiscontinuity; return S_OK; }
+    STDMETHODIMP GetMediaTime(LONGLONG* pTimeStart, LONGLONG* pTimeEnd) override { (void)pTimeStart; (void)pTimeEnd; return E_NOTIMPL; }
+    STDMETHODIMP SetMediaTime(LONGLONG* pTimeStart, LONGLONG* pTimeEnd) override { (void)pTimeStart; (void)pTimeEnd; return E_NOTIMPL; }
+private:
+    long m_ref = 1;
+    std::vector<BYTE> m_buf;
+    long m_capacity = 0;
+    long m_actual = 0;
+    REFERENCE_TIME m_tStart = 0;
+    REFERENCE_TIME m_tEnd = 0;
+    BOOL m_sync = TRUE;
+    BOOL m_preroll = FALSE;
+};
+
+class MockDownstreamAllocator : public IMemAllocator {
+public:
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IMemAllocator) {
+            *ppv = static_cast<IMemAllocator*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP SetProperties(ALLOCATOR_PROPERTIES* pRequest, ALLOCATOR_PROPERTIES* pActual) override {
+        if (!pRequest || !pActual) return E_POINTER;
+        requestedAlign = pRequest->cbAlign;
+        m_props = *pRequest;
+        if (m_props.cbAlign < 1) m_props.cbAlign = 1;
+        if (m_props.cBuffers < 1) m_props.cBuffers = 1;
+        *pActual = m_props;
+        return S_OK;
+    }
+    STDMETHODIMP GetProperties(ALLOCATOR_PROPERTIES* pProps) override {
+        if (!pProps) return E_POINTER;
+        *pProps = m_props;
+        return S_OK;
+    }
+    STDMETHODIMP Commit() override { m_committed = true; return S_OK; }
+    STDMETHODIMP Decommit() override { m_committed = false; decommitCount++; return S_OK; }
+    STDMETHODIMP GetBuffer(IMediaSample** ppBuffer, REFERENCE_TIME*, REFERENCE_TIME*, DWORD) override {
+        if (!ppBuffer) return E_POINTER;
+        if (!m_committed) return VFW_E_NOT_COMMITTED;
+        *ppBuffer = new MockMediaSample(m_props.cbBuffer);
+        return S_OK;
+    }
+    STDMETHODIMP ReleaseBuffer(IMediaSample* pBuffer) override {
+        if (pBuffer) pBuffer->Release();
+        return S_OK;
+    }
+    long requestedAlign = -1;
+    std::atomic<int> decommitCount{ 0 };
+private:
+    long m_ref = 1;
+    ALLOCATOR_PROPERTIES m_props{};
+    std::atomic<bool> m_committed{ false };
+};
+
+class MockDownstreamPin : public IPin, public IMemInputPin {
+public:
+    MockDownstreamPin(MockDownstreamAllocator* alloc) : m_alloc(alloc) {
+        if (m_alloc) m_alloc->AddRef();
+        m_flushEvt = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+    }
+    ~MockDownstreamPin() {
+        if (m_alloc) m_alloc->Release();
+        if (m_flushEvt) CloseHandle(m_flushEvt);
+    }
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IPin) {
+            *ppv = static_cast<IPin*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (riid == IID_IMemInputPin) {
+            *ppv = static_cast<IMemInputPin*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_ref); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG r = InterlockedDecrement(&m_ref);
+        if (r == 0) delete this;
+        return r;
+    }
+    STDMETHODIMP Connect(IPin*, const AM_MEDIA_TYPE*) override { return E_NOTIMPL; }
+    STDMETHODIMP ReceiveConnection(IPin*, const AM_MEDIA_TYPE* pmt) override {
+        if (!pmt) return E_POINTER;
+        lastSubtype = pmt->subtype;
+        return S_OK;
+    }
+    STDMETHODIMP Disconnect() override { return S_OK; }
+    STDMETHODIMP ConnectedTo(IPin** pPin) override { (void)pPin; return VFW_E_NOT_CONNECTED; }
+    STDMETHODIMP ConnectionMediaType(AM_MEDIA_TYPE*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryPinInfo(PIN_INFO*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryDirection(PIN_DIRECTION* pPinDir) override { if (!pPinDir) return E_POINTER; *pPinDir = PINDIR_INPUT; return S_OK; }
+    STDMETHODIMP QueryId(LPWSTR*) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryAccept(const AM_MEDIA_TYPE*) override { return S_OK; }
+    STDMETHODIMP EnumMediaTypes(IEnumMediaTypes**) override { return E_NOTIMPL; }
+    STDMETHODIMP QueryInternalConnections(IPin**, ULONG*) override { return E_NOTIMPL; }
+    STDMETHODIMP EndOfStream() override { return S_OK; }
+    STDMETHODIMP BeginFlush() override {
+        beginFlushCount++;
+        m_flushing = true;
+        if (m_flushEvt) SetEvent(m_flushEvt);
+        return S_OK;
+    }
+    STDMETHODIMP EndFlush() override {
+        endFlushCount++;
+        m_flushing = false;
+        if (m_flushEvt) ResetEvent(m_flushEvt);
+        return S_OK;
+    }
+    STDMETHODIMP NewSegment(REFERENCE_TIME, REFERENCE_TIME, double) override { return S_OK; }
+
+    STDMETHODIMP GetAllocator(IMemAllocator** ppAllocator) override {
+        if (!ppAllocator || !m_alloc) return E_POINTER;
+        *ppAllocator = m_alloc;
+        m_alloc->AddRef();
+        return S_OK;
+    }
+    STDMETHODIMP NotifyAllocator(IMemAllocator*, BOOL) override { return S_OK; }
+    STDMETHODIMP GetAllocatorRequirements(ALLOCATOR_PROPERTIES*) override { return E_NOTIMPL; }
+    STDMETHODIMP Receive(IMediaSample* pSample) override {
+        receiveCount++;
+        if (blockOnReceive && !m_flushing.load() && m_flushEvt) {
+            WaitForSingleObject(m_flushEvt, 3000);
+            return m_flushing.load() ? S_FALSE : S_OK;
+        }
+        (void)pSample;
+        return S_OK;
+    }
+    STDMETHODIMP ReceiveMultiple(IMediaSample** pSamples, long nSamples, long* nSamplesProcessed) override {
+        (void)pSamples; (void)nSamples;
+        if (nSamplesProcessed) *nSamplesProcessed = 0;
+        return S_OK;
+    }
+    STDMETHODIMP ReceiveCanBlock() override { return S_OK; }
+
+    GUID lastSubtype{};
+    std::atomic<int> beginFlushCount{ 0 };
+    std::atomic<int> endFlushCount{ 0 };
+    std::atomic<int> receiveCount{ 0 };
+    bool blockOnReceive = false;
+private:
+    long m_ref = 1;
+    MockDownstreamAllocator* m_alloc = nullptr;
+    HANDLE m_flushEvt = nullptr;
+    std::atomic<bool> m_flushing{ false };
+};
+
+static void testDShowHardeningAndWin11Mf() {
+    // 1. Pixel conversions: YUY2 and RGB32
+    {
+        const int w = 32, h = 4;
+        std::vector<uint8_t> nv12(static_cast<size_t>(w) * h * 3 / 2, 0);
+        for (int i = 0; i < w * h; ++i) nv12[i] = 180;
+        for (int i = 0; i < (w * h) / 4; ++i) {
+            nv12[w * h + i * 2] = 64;
+            nv12[w * h + i * 2 + 1] = 200;
+        }
+        std::vector<uint8_t> yuy2(static_cast<size_t>(w) * h * 2, 0);
+        ConvertNV12toYUY2(nv12.data(), nv12.data() + w * h, yuy2.data(), w, h);
+        TEST_CHECK(yuy2[0] == 180 && yuy2[1] == 64 && yuy2[2] == 180 && yuy2[3] == 200);
+
+        std::vector<uint8_t> rgb32(static_cast<size_t>(w) * h * 4, 0);
+        ConvertNV12toRGB32(nv12.data(), nv12.data() + w * h, rgb32.data(), w, h);
+        TEST_CHECK(rgb32[3] == 255);
+        TEST_CHECK(rgb32[2] > rgb32[0]); // high V (200) -> reddish
+    }
+
+    // 2. Portrait SHM ceiling (720x1280 -> longEdge 1280)
+    {
+        MfVirtualCamWriter writer;
+        TEST_CHECK(writer.start(720, 1280, 30));
+        DShowCaptureFilter* f = new DShowCaptureFilter();
+        IPin* p = nullptr;
+        TEST_CHECK(SUCCEEDED(f->FindPin(L"Capture", &p)));
+        auto* dpin = static_cast<DShowPin*>(p);
+        TEST_CHECK(dpin->GetActiveMaxWidth() == 1280);
+        p->Release();
+        f->Release();
+        writer.stop();
+    }
+
+    // 3. Connect (VIDEOINFOHEADER2, partial subtype, invalid subtype), SetFormat while connected-stopped, Flush on Stop
+    {
+        DShowCaptureFilter* filter = new DShowCaptureFilter();
+        IPin* pin = nullptr;
+        TEST_CHECK(SUCCEEDED(filter->FindPin(L"Capture", &pin)));
+        auto* dpin = static_cast<DShowPin*>(pin);
+        IAMStreamConfig* cfg = nullptr;
+        TEST_CHECK(SUCCEEDED(pin->QueryInterface(IID_IAMStreamConfig, reinterpret_cast<void**>(&cfg))));
+
+        auto* alloc = new MockDownstreamAllocator();
+        auto* dsPin = new MockDownstreamPin(alloc);
+
+        // Reject unsupported subtype
+        AM_MEDIA_TYPE badMt{};
+        badMt.majortype = MEDIATYPE_Video;
+        badMt.subtype = { 0x12345678, 0x1111, 0x2222, { 1,2,3,4,5,6,7,8 } };
+        badMt.formattype = FORMAT_None;
+        TEST_CHECK(pin->Connect(dsPin, &badMt) == VFW_E_TYPE_NOT_ACCEPTED);
+
+        // Partial AM_MEDIA_TYPE (subtype == GUID_NULL) with VIDEOINFOHEADER2
+        VIDEOINFOHEADER2 vih2{};
+        vih2.AvgTimePerFrame = 333333;
+        vih2.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        vih2.bmiHeader.biWidth = 640;
+        vih2.bmiHeader.biHeight = 360;
+        AM_MEDIA_TYPE partialMt{};
+        partialMt.majortype = MEDIATYPE_Video;
+        partialMt.subtype = GUID_NULL;
+        partialMt.formattype = FORMAT_VideoInfo2;
+        partialMt.cbFormat = sizeof(vih2);
+        partialMt.pbFormat = reinterpret_cast<BYTE*>(&vih2);
+        TEST_CHECK(SUCCEEDED(pin->Connect(dsPin, &partialMt)));
+        TEST_CHECK(alloc->requestedAlign == 1);
+
+        // SetFormat succeeds when connected-and-stopped
+        AM_MEDIA_TYPE yuy2Mt{};
+        dpin->FillMediaTypeSpec(&yuy2Mt, 640, 360, 333333, 2);
+        TEST_CHECK(SUCCEEDED(cfg->SetFormat(&yuy2Mt)));
+        CoTaskMemFree(yuy2Mt.pbFormat);
+
+        // Pause -> GetState returns VFW_S_CANT_CUE
+        TEST_CHECK(SUCCEEDED(filter->Pause()));
+        FILTER_STATE st{};
+        TEST_CHECK(filter->GetState(0, &st) == VFW_S_CANT_CUE && st == State_Paused);
+
+        // Run with blocking Receive -> Stop must unblock via BeginFlush/EndFlush without deadlock
+        dsPin->blockOnReceive = true;
+        TEST_CHECK(SUCCEEDED(filter->Run(0)));
+        for (int i = 0; i < 100 && dsPin->receiveCount.load() == 0; ++i) {
+            Sleep(10);
+        }
+        TEST_CHECK(dsPin->receiveCount.load() >= 1);
+        TEST_CHECK(SUCCEEDED(filter->Stop()));
+        TEST_CHECK(dsPin->beginFlushCount.load() >= 1);
+        TEST_CHECK(dsPin->endFlushCount.load() >= 1);
+
+        pin->Disconnect();
+        cfg->Release();
+        pin->Release();
+        filter->Release();
+        dsPin->Release();
+        alloc->Release();
+    }
+
+    // 4. Load built VirtualCam.dll and verify COM factories & Windows 11 MF MediaSourceEx pipeline
+    {
+        HRESULT hrCo = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+        HRESULT hrMf = MFStartup(MF_VERSION);
+        TEST_CHECK(SUCCEEDED(hrMf));
+
+        wchar_t exePath[MAX_PATH] = {};
+        TEST_CHECK(GetModuleFileNameW(nullptr, exePath, MAX_PATH) > 0);
+        std::filesystem::path dllPath = std::filesystem::path(exePath).parent_path() / L"VirtualCam.dll";
+        HMODULE hMod = LoadLibraryW(dllPath.c_str());
+        TEST_CHECK(hMod != nullptr);
+
+        using DllGetClassObjectFn = HRESULT(STDAPICALLTYPE*)(REFCLSID, REFIID, void**);
+        auto fnGetClassObject = reinterpret_cast<DllGetClassObjectFn>(GetProcAddress(hMod, "DllGetClassObject"));
+        TEST_CHECK(fnGetClassObject != nullptr);
+
+        // DirectShow CLSID -> IBaseFilter
+        {
+            Microsoft::WRL::ComPtr<IClassFactory> dsFactory;
+            TEST_CHECK(SUCCEEDED(fnGetClassObject(CLSID_NativeVirtualCam, IID_PPV_ARGS(&dsFactory))));
+            Microsoft::WRL::ComPtr<IBaseFilter> dsFilter;
+            TEST_CHECK(SUCCEEDED(dsFactory->CreateInstance(nullptr, IID_PPV_ARGS(&dsFilter))));
+        }
+
+        // Win11 MF CLSID -> IMFActivate -> IMFMediaSourceEx -> IMFMediaStream2 -> RequestSample
+        {
+            Microsoft::WRL::ComPtr<IClassFactory> mfFactory;
+            TEST_CHECK(SUCCEEDED(fnGetClassObject(CLSID_Win11MFVirtualCam, IID_PPV_ARGS(&mfFactory))));
+
+            Microsoft::WRL::ComPtr<IMFActivate> activate;
+            TEST_CHECK(SUCCEEDED(mfFactory->CreateInstance(nullptr, IID_PPV_ARGS(&activate))));
+            Microsoft::WRL::ComPtr<IMFAttributes> activateAttrs;
+            TEST_CHECK(SUCCEEDED(activate.As(&activateAttrs)));
+
+            Microsoft::WRL::ComPtr<IMFMediaSourceEx> sourceEx;
+            TEST_CHECK(SUCCEEDED(activate->ActivateObject(IID_PPV_ARGS(&sourceEx))));
+            Microsoft::WRL::ComPtr<IMFMediaSource> baseSource;
+            TEST_CHECK(SUCCEEDED(sourceEx.As(&baseSource)));
+            Microsoft::WRL::ComPtr<IMFMediaEventGenerator> sourceEvGen;
+            TEST_CHECK(SUCCEEDED(sourceEx.As(&sourceEvGen)));
+
+            Microsoft::WRL::ComPtr<IKsControl> ksCtrl;
+            TEST_CHECK(SUCCEEDED(sourceEx.As(&ksCtrl)));
+            Microsoft::WRL::ComPtr<IMFGetService> getSvc;
+            TEST_CHECK(SUCCEEDED(sourceEx.As(&getSvc)));
+
+            Microsoft::WRL::ComPtr<IMFAttributes> srcAttrs;
+            TEST_CHECK(SUCCEEDED(sourceEx->GetSourceAttributes(&srcAttrs)));
+
+            Microsoft::WRL::ComPtr<IMFAttributes> streamAttrs;
+            TEST_CHECK(SUCCEEDED(sourceEx->GetStreamAttributes(0, &streamAttrs)));
+            UINT32 sharedFlag = 0, fsTypes = 0;
+            GUID catGuid{};
+            TEST_CHECK(SUCCEEDED(streamAttrs->GetUINT32(MF_DEVICESTREAM_FRAMESERVER_SHARED, &sharedFlag)) && sharedFlag == 1);
+            TEST_CHECK(SUCCEEDED(streamAttrs->GetGUID(MF_DEVICESTREAM_STREAM_CATEGORY, &catGuid)) && catGuid == PINNAME_VIDEO_CAPTURE);
+            TEST_CHECK(SUCCEEDED(streamAttrs->GetUINT32(MF_DEVICESTREAM_ATTRIBUTE_FRAMESOURCE_TYPES, &fsTypes)) && fsTypes == MFFrameSourceTypes_Color);
+
+            Microsoft::WRL::ComPtr<IMFPresentationDescriptor> pd;
+            TEST_CHECK(SUCCEEDED(sourceEx->CreatePresentationDescriptor(&pd)));
+            BOOL selected = FALSE;
+            Microsoft::WRL::ComPtr<IMFStreamDescriptor> sd;
+            TEST_CHECK(SUCCEEDED(pd->GetStreamDescriptorByIndex(0, &selected, &sd)) && selected);
+            Microsoft::WRL::ComPtr<IMFMediaTypeHandler> typeHandler;
+            TEST_CHECK(SUCCEEDED(sd->GetMediaTypeHandler(&typeHandler)));
+
+            // Select 640x360 media type (last in list) and verify Start honors it
+            DWORD typeCount = 0;
+            TEST_CHECK(SUCCEEDED(typeHandler->GetMediaTypeCount(&typeCount)) && typeCount >= 5);
+            Microsoft::WRL::ComPtr<IMFMediaType> type360;
+            TEST_CHECK(SUCCEEDED(typeHandler->GetMediaTypeByIndex(4, &type360)));
+            TEST_CHECK(SUCCEEDED(typeHandler->SetCurrentMediaType(type360.Get())));
+
+            TEST_CHECK(SUCCEEDED(sourceEx->Start(pd.Get(), nullptr, nullptr)));
+
+            Microsoft::WRL::ComPtr<IMFMediaStream> stream;
+            bool gotStream = false;
+            for (int i = 0; i < 10; ++i) {
+                Microsoft::WRL::ComPtr<IMFMediaEvent> evt;
+                TEST_CHECK(SUCCEEDED(sourceEx->GetEvent(0, &evt)));
+                MediaEventType met = MEUnknown;
+                TEST_CHECK(SUCCEEDED(evt->GetType(&met)));
+                if (met == MENewStream || met == MEUpdatedStream) {
+                    PROPVARIANT val{};
+                    PropVariantInit(&val);
+                    if (SUCCEEDED(evt->GetValue(&val)) && val.vt == VT_UNKNOWN && val.punkVal) {
+                        gotStream = SUCCEEDED(val.punkVal->QueryInterface(IID_PPV_ARGS(&stream)));
+                    }
+                    PropVariantClear(&val);
+                    if (gotStream) break;
+                }
+            }
+            TEST_CHECK(gotStream && stream != nullptr);
+            Microsoft::WRL::ComPtr<IMFMediaStream2> stream2;
+            TEST_CHECK(SUCCEEDED(stream.As(&stream2)));
+            Microsoft::WRL::ComPtr<IKsControl> streamKs;
+            TEST_CHECK(SUCCEEDED(stream.As(&streamKs)));
+
+            TEST_CHECK(SUCCEEDED(stream->RequestSample(nullptr)));
+            bool gotSample = false;
+            for (int i = 0; i < 10; ++i) {
+                Microsoft::WRL::ComPtr<IMFMediaEvent> evt;
+                TEST_CHECK(SUCCEEDED(stream->GetEvent(0, &evt)));
+                MediaEventType met = MEUnknown;
+                TEST_CHECK(SUCCEEDED(evt->GetType(&met)));
+                if (met == MEMediaSample) {
+                    PROPVARIANT val{};
+                    PropVariantInit(&val);
+                    if (SUCCEEDED(evt->GetValue(&val)) && val.vt == VT_UNKNOWN && val.punkVal) {
+                        Microsoft::WRL::ComPtr<IMFSample> sample;
+                        if (SUCCEEDED(val.punkVal->QueryInterface(IID_PPV_ARGS(&sample))) && sample) {
+                            DWORD totalLen = 0;
+                            TEST_CHECK(SUCCEEDED(sample->GetTotalLength(&totalLen)));
+                            TEST_CHECK(totalLen == 640u * 360u * 3u / 2u);
+                            gotSample = true;
+                        }
+                    }
+                    PropVariantClear(&val);
+                    if (gotSample) break;
+                }
+            }
+            TEST_CHECK(gotSample);
+
+            TEST_CHECK(SUCCEEDED(sourceEx->Stop()));
+            TEST_CHECK(SUCCEEDED(activate->ShutdownObject()));
+        }
+
+        FreeLibrary(hMod);
+        MFShutdown();
+        if (SUCCEEDED(hrCo)) CoUninitialize();
+    }
+}
+
 int main() {
     std::cout << "[1] testConfigJsonAndEscaping...\n" << std::flush;
     testConfigJsonAndEscaping();
@@ -489,6 +1067,14 @@ int main() {
     testD3D11MotionSynthesisPipeline();
     std::cout << "[7] testDriverUpdateAndVersionCheck...\n" << std::flush;
     testDriverUpdateAndVersionCheck();
+    std::cout << "[8] testStreamCryptoAes256Gcm...\n" << std::flush;
+    testStreamCryptoAes256Gcm();
+    std::cout << "[9] testGpuBlurAndOverlayPip...\n" << std::flush;
+    testGpuBlurAndOverlayPip();
+    std::cout << "[10] testMultiCameraLayersMainTransformAndPersistence...\n" << std::flush;
+    testMultiCameraLayersMainTransformAndPersistence();
+    std::cout << "[11] testDShowHardeningAndWin11Mf...\n" << std::flush;
+    testDShowHardeningAndWin11Mf();
     std::cout << "[OK] All VirtualCamTests passed.\n";
     return 0;
 }

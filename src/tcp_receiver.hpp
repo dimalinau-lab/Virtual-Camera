@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <winsock2.h>
 #include "mf_shared_mem.hpp"
+#include "stream_crypto.hpp"
 
 class TcpReceiver {
 public:
@@ -27,9 +28,14 @@ public:
         return ip == "127.0.0.1" || ip == "::1" || ip == "localhost";
     }
     void stop();
+    // Вторичный режим (для доп. телефонов): полностью изолирует поток от глобального аудио,
+    // ориентации, FPS, термозащиты и состояния камеры основного телефона.
+    void setSecondaryMode(bool secondary) { m_isSecondary.store(secondary, std::memory_order_relaxed); }
+    bool isSecondaryMode() const { return m_isSecondary.load(std::memory_order_relaxed); }
+    int getLocalOrientation() const { return m_localOrientation.load(std::memory_order_relaxed); }
     // Читает следующий NALU кадр (возвращает размер буфера или <=0 при ошибке/таймауте).
     // Автоматически обрабатывает мультиплексированные пакеты аудио/статуса.
-    int receiveNalu(std::vector<uint8_t>& outBuffer, int64_t* outPtsUs = nullptr, bool* outIsKeyframe = nullptr, bool* outIsConfig = nullptr);
+    int receiveNalu(std::vector<uint8_t>& outBuffer, int64_t* outPtsUs = nullptr, bool* outIsKeyframe = nullptr, bool* outIsConfig = nullptr, bool* outIsHevc = nullptr);
     bool isConnected() const { return m_isConnected.load(); }
     SOCKET getSocket() const { return m_socket.load(); }
 
@@ -49,5 +55,11 @@ private:
 
     std::atomic<SOCKET> m_socket{ INVALID_SOCKET };
     std::atomic<bool> m_isConnected{ false };
+    std::atomic<bool> m_allowLegacyTcp{ true };
+    std::atomic<bool> m_isSecondary{ false };
+    std::atomic<int>  m_localOrientation{ -1 };
+    bool m_wsaInitialized{ false };
+    StreamCrypto m_crypto;
+    std::vector<uint8_t> m_encBuf;
     std::vector<uint8_t> m_payloadBuf;
 };

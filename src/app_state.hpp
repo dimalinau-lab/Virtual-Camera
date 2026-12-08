@@ -1,5 +1,7 @@
 #pragma once
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <string>
 #include <mutex>
 #include <cstdio>
@@ -58,6 +60,26 @@ struct AppState {
     std::atomic<bool>  privacyShield{ false };         // Blackout / Privacy Shield
     std::atomic<bool>  isTallyActive{ false };         // Tally Light: true when OBS/Discord captures virtual camera
     std::atomic<bool>  isFrozen{ false };              // Freeze Frame (Ctrl+Shift+F)
+    std::atomic<bool>  isReconnecting{ false };        // Seamless Reconnect active
+    std::atomic<bool>  thermalGuardActive{ false };    // Phone Thermal Guard (>42C) active
+    std::atomic<int>   phoneBatteryTempC{ 0 };         // Phone battery temperature in tenths of C (e.g. 425 = 42.5C)
+    std::atomic<int>   abrCurrentBitrateMbps{ 0 };     // Current ABR bitrate (Mbps)
+
+    std::mutex              connectCvMutex;
+    std::condition_variable connectCv;
+
+    void notifyConnect() {
+        {
+            std::lock_guard<std::mutex> lk(connectCvMutex);
+        }
+        connectCv.notify_all();
+    }
+
+    template <typename Pred>
+    void waitConnectFor(int ms, Pred&& pred) {
+        std::unique_lock<std::mutex> lk(connectCvMutex);
+        connectCv.wait_for(lk, std::chrono::milliseconds(ms), std::forward<Pred>(pred));
+    }
 
     // 7. Troll FX
     std::atomic<bool> trollFpsLimit{ false };          // 5 FPS Slideshow
@@ -73,6 +95,7 @@ struct AppState {
     std::atomic<bool> trollFakeLag{ false };          // Random packet loss / stutter lag
 
     // Audio Input Device ("phone", "default", or specific WASAPI endpoint GUID)
+    std::mutex audioDeviceMutex;
     std::string audioInputDeviceId{ "phone" };
     std::atomic<bool> audioInputDeviceChanged{ false };
 

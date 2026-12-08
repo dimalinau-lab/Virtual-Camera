@@ -22,6 +22,7 @@
 #include <shlobj.h>
 #include <mmsystem.h>
 #include <immintrin.h>
+#include <intrin.h>
 #include <omp.h>
 #include <dbghelp.h>
 #pragma comment(lib, "dbghelp.lib")
@@ -165,6 +166,9 @@ extern "C" {
 #include "udp_discovery.hpp"
 #include "studio_optics.hpp"
 #include "d3d11_optics_pipeline.hpp"
+#include "gpu_bg_blur.hpp"
+#include "frame_overlay_pip.hpp"
+#include "secondary_cam_capture.hpp"
 #include "config_manager.hpp"
 #include "update_manager.hpp"
 #include "app_state.hpp"
@@ -511,6 +515,19 @@ inline void fastYuv420pToNv12(const AVFrame* frame, uint8_t* dstNv12, int width,
     int halfW = width / 2;
     int halfH = height / 2;
 
+#if defined(__AVX2__) || defined(_M_X64)
+    static const bool s_hasAvx2 = []() -> bool {
+        int info[4] = {};
+        __cpuid(info, 0);
+        if (info[0] < 7) return false;
+        __cpuid(info, 1);
+        if ((info[2] & (1 << 27)) == 0) return false; // OSXSAVE
+        if ((_xgetbv(0) & 0x6ULL) != 0x6ULL) return false; // XMM+YMM state
+        __cpuidex(info, 7, 0);
+        return (info[1] & (1 << 5)) != 0; // AVX2
+    }();
+#endif
+
     for (int y = 0; y < halfH; ++y) {
         const uint8_t* rowU = srcU + y * strideU;
         const uint8_t* rowV = srcV + y * strideV;
@@ -518,18 +535,20 @@ inline void fastYuv420pToNv12(const AVFrame* frame, uint8_t* dstNv12, int width,
 
         int x = 0;
 #if defined(__AVX2__) || defined(_M_X64)
-        for (; x + 32 <= halfW; x += 32) {
-            __m256i u256 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rowU + x));
-            __m256i v256 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rowV + x));
+        if (s_hasAvx2) {
+            for (; x + 32 <= halfW; x += 32) {
+                __m256i u256 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rowU + x));
+                __m256i v256 = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(rowV + x));
 
-            __m256i uvLo = _mm256_unpacklo_epi8(u256, v256);
-            __m256i uvHi = _mm256_unpackhi_epi8(u256, v256);
+                __m256i uvLo = _mm256_unpacklo_epi8(u256, v256);
+                __m256i uvHi = _mm256_unpackhi_epi8(u256, v256);
 
-            __m256i lane0 = _mm256_permute2x128_si256(uvLo, uvHi, 0x20);
-            __m256i lane1 = _mm256_permute2x128_si256(uvLo, uvHi, 0x31);
+                __m256i lane0 = _mm256_permute2x128_si256(uvLo, uvHi, 0x20);
+                __m256i lane1 = _mm256_permute2x128_si256(uvLo, uvHi, 0x31);
 
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(rowUV + x * 2), lane0);
-            _mm256_storeu_si256(reinterpret_cast<__m256i*>(rowUV + x * 2 + 32), lane1);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(rowUV + x * 2), lane0);
+                _mm256_storeu_si256(reinterpret_cast<__m256i*>(rowUV + x * 2 + 32), lane1);
+            }
         }
 #endif
         for (; x + 16 <= halfW; x += 16) {
@@ -561,6 +580,7 @@ void videoStreamWorker() {
     Win11VirtualCamManager::instance().start();
 
     D3D11OpticsPipeline::instance().init(canvasW, canvasH);
+    GpuBackgroundBlur::instance().initRuntimeProbe();
 
     NvdecDecoder decoder;
     decoder.init(
@@ -583,7 +603,6 @@ void videoStreamWorker() {
     std::vector<uint32_t> canvasBgra((size_t)canvasW * canvasH, 0xFF000000);
     std::vector<uint8_t> nv12Buffer(nv12Size);
     std::vector<uint8_t> synthInterpNv12(nv12Size);
-    std::vector<uint8_t> prevNv12Buffer(nv12Size);
     std::atomic<bool> hasPrevNv12{ false };
     float smoothIntervalMs = 33.3f;
     std::atomic<int> fpsCounter{ 0 };
@@ -595,11 +614,20 @@ void videoStreamWorker() {
     auto emitNv12Frame = [&](const uint8_t* frameData, bool allowPreview = true, size_t expectedSize = 0) {
         std::lock_guard<std::mutex> lock(emitMutex);
         if (expectedSize != 0 && expectedSize != nv12Size) return;
+        if (!g_privacyShield.load(std::memory_order_relaxed)) {
+            uint8_t* mutFrame = const_cast<uint8_t*>(frameData);
+            const bool hasMainVideo = g_isStreamActive.load(std::memory_order_relaxed);
+            if (hasMainVideo && GpuBackgroundBlur::instance().isEnabled()) {
+                GpuBackgroundBlur::instance().applyNv12(mutFrame, canvasW, canvasH);
+            }
+            auto& ov = FrameOverlayPipCompositor::instance();
+            if (ov.isBrbMode() || ov.isBorderEnabled() || ov.isPipEnabled() || ov.hasActiveLayers() || (hasMainVideo && ov.hasMainTransform()) || !ov.getWatermarkText().empty()) {
+                ov.applyNv12(mutFrame, canvasW, canvasH, hasMainVideo);
+            }
+        }
         // Zero-Latency DirectShow VCam emitter: мгновенная передача кадра в shared memory (< 0.1 ms)
         vcamWriter.writeFrameNV12(frameData);
         fpsCounter.fetch_add(1, std::memory_order_relaxed);
-
-        memcpy(prevNv12Buffer.data(), frameData, nv12Size);
         hasPrevNv12 = true;
 
         if (allowPreview && g_httpServer.hasPreviewSubscribers()) {
@@ -620,7 +648,6 @@ void videoStreamWorker() {
         memset(buf.data() + yBytes, 128, yBytes / 2);
     };
     fillBlackNv12(nv12Buffer);
-    fillBlackNv12(prevNv12Buffer);
 
     auto applyCanvasResize = [&](int newW, int newH, std::mutex* pacerMutexPtr = nullptr,
                                  std::vector<uint8_t>* pacerPendingPtr = nullptr,
@@ -645,9 +672,7 @@ void videoStreamWorker() {
         canvasBgra.assign((size_t)canvasW * canvasH, 0xFF000000);
         nv12Buffer.resize(nv12Size);
         synthInterpNv12.resize(nv12Size);
-        prevNv12Buffer.resize(nv12Size);
         fillBlackNv12(nv12Buffer);
-        fillBlackNv12(prevNv12Buffer);
         hasPrevNv12 = false;
         prevInW = 0;
         prevInH = 0;
@@ -666,6 +691,7 @@ void videoStreamWorker() {
     int lastAspectMode = g_aspectRatioMode.load();
     int connectFailStreak = 0;
     std::string lastAttemptTarget;
+    bool decoderUsed = false;
 
     while (g_isAppRunning) {
         if (g_resolutionChanged.exchange(false)) {
@@ -673,7 +699,21 @@ void videoStreamWorker() {
         }
         if (!g_connectRequested && !g_isStreamActive) {
             connectFailStreak = 0;
-            Sleep(20);
+            auto& ov = FrameOverlayPipCompositor::instance();
+            if (ov.hasActiveLayers() || ov.isBrbMode()) {
+                // Автономный рендер дополнительных камер / заглушки (30 FPS) даже без основного телефона
+                fillBlackNv12(nv12Buffer);
+                emitNv12Frame(nv12Buffer.data(), true, nv12Size);
+                g_app.waitConnectFor(33, [&]() {
+                    return !g_isAppRunning.load() || g_connectRequested.load() ||
+                           g_isStreamActive.load() || g_resolutionChanged.load();
+                });
+            } else {
+                g_app.waitConnectFor(250, [&]() {
+                    return !g_isAppRunning.load() || g_connectRequested.load() ||
+                           g_isStreamActive.load() || g_resolutionChanged.load();
+                });
+            }
             continue;
         }
 
@@ -705,17 +745,24 @@ void videoStreamWorker() {
         const bool allowLegacyTcp = ConfigManager::instance().get().allow_legacy_tcp;
         if (!receiver.connectToPhone(ip, port, authToken, allowLegacyTcp)) {
             ++connectFailStreak;
+            const bool seamlessHold = g_isStreamActive.load() && hasPrevNv12.load() && (connectFailStreak <= 16);
+            g_app.isReconnecting.store(g_isStreamActive.load());
+            if (seamlessHold) {
+                vcamWriter.keepAliveHeartbeat();
+            }
             if (connectFailStreak == 1 || connectFailStreak == 3 || (connectFailStreak % 10 == 0)) {
-                logDebug("[STREAM] receiver.connectToPhone failed (attempt #" + std::to_string(connectFailStreak) + ")");
+                logDebug("[STREAM] receiver.connectToPhone failed (attempt #" + std::to_string(connectFailStreak) +
+                         (seamlessHold ? ", seamless frame hold active" : "") + ")");
             }
             const int shift = (std::min)(connectFailStreak - 1, 5);
-            const int backoffMs = (std::min)(8000, 250 << shift);
-            for (int slept = 0; slept < backoffMs && g_isAppRunning && (g_connectRequested || g_isStreamActive); slept += 100) {
-                Sleep(100);
-            }
+            const int backoffMs = seamlessHold ? 500 : (std::min)(8000, 250 << shift);
+            g_app.waitConnectFor(backoffMs, [&]() {
+                return !g_isAppRunning.load() || (!g_connectRequested.load() && !g_isStreamActive.load());
+            });
             continue;
         }
         connectFailStreak = 0;
+        g_app.isReconnecting.store(false);
         logDebug("[STREAM] receiver.connectToPhone succeeded");
 
         int nodelay = 1;
@@ -726,14 +773,22 @@ void videoStreamWorker() {
 
         g_isStreamActive = true;
         g_connectRequested = false;
-        logDebug("[STREAM] Reinitializing decoder...");
-        decoder.reinit();
+        if (decoderUsed) {
+            logDebug("[STREAM] Reinitializing decoder...");
+            decoder.reinit();
+        }
+        decoderUsed = true;
         D3D11OpticsPipeline::instance().resetMotionHistory();
         hasPrevNv12 = false;
         smoothIntervalMs = 33.3f;
         bool motionSynthActive = false;
         int synthWarmupFrames = 0;
         bool wasPrivacyShield = false;
+        int abrTargetMbps = (std::clamp)(ConfigManager::instance().get().phone_bitrate, 2, 12);
+        int abrCurrentMbps = abrTargetMbps;
+        int abrBadSec = 0;
+        int abrGoodSec = 0;
+        g_app.abrCurrentBitrateMbps.store(abrCurrentMbps);
 
         audioReceiver.setVolume(g_audioVolume.load());
         audioReceiver.setMute(g_audioMuted.load());
@@ -779,6 +834,7 @@ void videoStreamWorker() {
             int pending = 0;
             bool isKeyframe = false;
             bool isConfig = false;
+            bool isHevc = true;
         };
 
         std::mutex queueMutex;
@@ -817,7 +873,8 @@ void videoStreamWorker() {
             while (ingestRunning.load() && g_isAppRunning && g_isStreamActive) {
                 bool isKey = false;
                 bool isCfg = false;
-                int received = receiver.receiveNalu(tempBuf, nullptr, &isKey, &isCfg);
+                bool isHevc = true;
+                int received = receiver.receiveNalu(tempBuf, nullptr, &isKey, &isCfg, &isHevc);
                 if (received < 0) {
                     ingestRunning.store(false);
                     queueCv.notify_all();
@@ -878,6 +935,7 @@ void videoStreamWorker() {
                     item.pending = pendingBytes;
                     item.isKeyframe = isKey;
                     item.isConfig = isCfg;
+                    item.isHevc = isHevc;
                     if (tempBuf.capacity() < 512 * 1024) tempBuf.reserve(512 * 1024);
                 }
                 queueCv.notify_one();
@@ -1032,6 +1090,7 @@ void videoStreamWorker() {
 
                 if (frameQueue.empty()) {
                     if (g_privacyShield.load()) {
+                        lock.unlock();
                         wasPrivacyShield = true;
                         clearPendingPacedFrame();
                         memset(nv12Buffer.data(), 16, canvasW * canvasH);
@@ -1080,6 +1139,14 @@ void videoStreamWorker() {
                     prevInH = 0;
                 }
                 for (auto& pkt : catchUpPackets) {
+                    if (pkt.isConfig && decoder.setCodecId(pkt.isHevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)) {
+                        logDebug(std::string("[STREAM] Codec switched to ") + decoder.getCodecName() + " (" + decoder.getHwAccelName() + ")");
+                        D3D11OpticsPipeline::instance().resetMotionHistory();
+                        clearPendingPacedFrame();
+                        hasPrevNv12 = false;
+                        prevInW = 0;
+                        prevInH = 0;
+                    }
                     if (pkt.isConfig && decoder.onVideoConfig(pkt.buffer.data(), pkt.size)) {
                         D3D11OpticsPipeline::instance().resetMotionHistory();
                         clearPendingPacedFrame();
@@ -1140,6 +1207,15 @@ void videoStreamWorker() {
             if (g_streamResetRequested.exchange(false)) {
                 logDebug("[STREAM] Seamless camera switch / IDR reset: flushing decoder DPB");
                 decoder.flush();
+                D3D11OpticsPipeline::instance().resetMotionHistory();
+                clearPendingPacedFrame();
+                hasPrevNv12 = false;
+                prevInW = 0;
+                prevInH = 0;
+            }
+
+            if (currentPacket.isConfig && decoder.setCodecId(currentPacket.isHevc ? AV_CODEC_ID_HEVC : AV_CODEC_ID_H264)) {
+                logDebug(std::string("[STREAM] Codec switched to ") + decoder.getCodecName() + " (" + decoder.getHwAccelName() + ")");
                 D3D11OpticsPipeline::instance().resetMotionHistory();
                 clearPendingPacedFrame();
                 hasPrevNv12 = false;
@@ -1250,7 +1326,7 @@ void videoStreamWorker() {
                     }
 
                     inputFpsCounter.fetch_add(1, std::memory_order_relaxed);
-                    emitNv12Frame(nv12Buffer.data());
+                    emitNv12Frame(nv12Buffer.data(), false);
 
                     int curFps = g_currentFps.load();
                     int decimation = (curFps > 35 && smoothIntervalMs < 24.0f) ? 2 : 1;
@@ -1416,9 +1492,7 @@ void videoStreamWorker() {
 
                         float smoothFactor = 1.0f - std::exp(-18.0f * dtAnim);
 
-                        float diffAngle = targetAngleDeg - s_animAngleDeg;
-                        while (diffAngle > 180.0f) diffAngle -= 360.0f;
-                        while (diffAngle < -180.0f) diffAngle += 360.0f;
+                        float diffAngle = std::remainderf(targetAngleDeg - s_animAngleDeg, 360.0f);
 
                         if (std::abs(diffAngle) < 0.2f) {
                             s_animAngleDeg = targetAngleDeg;
@@ -1426,8 +1500,8 @@ void videoStreamWorker() {
                             s_animAngleDeg += diffAngle * smoothFactor;
                         }
 
-                        while (s_animAngleDeg >= 360.0f) s_animAngleDeg -= 360.0f;
-                        while (s_animAngleDeg < 0.0f) s_animAngleDeg += 360.0f;
+                        s_animAngleDeg = std::fmodf(s_animAngleDeg, 360.0f);
+                        if (s_animAngleDeg < 0.0f) s_animAngleDeg += 360.0f;
 
                         float diffBlend = targetBlend - s_animBlend;
                         if (std::abs(diffBlend) < 0.005f) {
@@ -1651,8 +1725,7 @@ void videoStreamWorker() {
 
                             sws_scale(swsCanvasToNv12, srcSlice, srcStride, 0, canvasH, dstSlice, dstStride);
 
-                            inputFpsCounter.fetch_add(1, std::memory_order_relaxed);
-                    emitNv12Frame(nv12Buffer.data());
+                            emitNv12Frame(nv12Buffer.data(), false);
                         }
 
                         int curFps = g_currentFps.load();
@@ -1685,7 +1758,37 @@ void videoStreamWorker() {
 
                         std::string resBadge = isLandscape ? (std::to_string(prevInW) + "×" + std::to_string(prevInH))
                                                            : (std::to_string(prevInH) + "×" + std::to_string(prevInW));
-                        g_httpServer.updateTelemetry(hudFpsVal, "", resBadge);
+                        std::string codecBadge = std::string(decoder.getCodecName()) + " · " + resBadge;
+                        g_httpServer.updateTelemetry(hudFpsVal, std::to_string(abrCurrentMbps) + " Mbps", codecBadge);
+
+                        // Wi-Fi Adaptive Bitrate (ABR): плавно снижаем битрейт при Δt > 50 ms и возвращаем при стабилизации
+                        if (mode == "wifi" && !g_privacyShield.load() && !g_trollFpsLimit.load()) {
+                            abrTargetMbps = (std::clamp)(ConfigManager::instance().get().phone_bitrate, 2, 12);
+                            if (avgInterval > 50.0f || (maxIntervalMs > 95.0f && pending > 128 * 1024)) {
+                                ++abrBadSec;
+                                abrGoodSec = 0;
+                                if (abrBadSec >= 2 && abrCurrentMbps > 2) {
+                                    abrCurrentMbps = (std::max)(2, abrCurrentMbps - 2);
+                                    abrBadSec = 0;
+                                    g_app.abrCurrentBitrateMbps.store(abrCurrentMbps);
+                                    g_httpServer.sendPhoneBitrateAsync(ip, abrCurrentMbps * 1000000);
+                                    logDebug("[ABR] Wi-Fi congestion (avg dt=" + std::to_string((int)avgInterval) +
+                                             "ms) -> stepping bitrate down to " + std::to_string(abrCurrentMbps) + " Mbps");
+                                }
+                            } else if (avgInterval > 0.0f && avgInterval < 38.0f && maxIntervalMs < 65.0f) {
+                                ++abrGoodSec;
+                                abrBadSec = 0;
+                                if (abrGoodSec >= 6 && abrCurrentMbps < abrTargetMbps) {
+                                    abrCurrentMbps = (std::min)(abrTargetMbps, abrCurrentMbps + 1);
+                                    abrGoodSec = 0;
+                                    g_app.abrCurrentBitrateMbps.store(abrCurrentMbps);
+                                    g_httpServer.sendPhoneBitrateAsync(ip, abrCurrentMbps * 1000000);
+                                    logDebug("[ABR] Wi-Fi stable -> stepping bitrate up to " + std::to_string(abrCurrentMbps) + " Mbps");
+                                }
+                            } else {
+                                abrBadSec = 0;
+                            }
+                        }
 
                         printf("------------------------------------------------------------------------------------\n");
                         int stallSkips = D3D11OpticsPipeline::instance().getStallSkipCount();
@@ -1724,8 +1827,8 @@ void videoStreamWorker() {
         receiver.stop();
 
         if (g_isStreamActive.load()) {
-            Sleep(250);
-            g_connectRequested = true;
+            g_app.waitConnectFor(100, []() { return !g_isAppRunning.load() || !g_isStreamActive.load(); });
+            if (g_isStreamActive.load()) g_connectRequested = true;
         } else {
             vcamWriter.clearLiveState();
         }
@@ -1765,27 +1868,9 @@ int main(int argc, char* argv[]) {
     }
 
     initCrashHandler();
-
-    // Очистка временных файлов предыдущего обновления (In-Place Atomic Swap + VirtualCam.dll.pending)
-    UpdateManager::cleanupPreviousUpdate();
-
-    // Проверка актуальности версии COM-драйвера VirtualCam.dll
-    {
-        std::filesystem::path expectedDll = getExpectedVirtualCamDllPath();
-        std::string drvVer = UpdateManager::readInstalledDriverVersion(expectedDll);
-        if (drvVer.empty()) {
-            logDebug("[DRIVER WARN] VirtualCam.dll missing or does not export GetVirtualCamDriverVersion");
-        } else if (drvVer != VIRTUALCAM_VERSION) {
-            logDebug("[DRIVER WARN] Version mismatch: VirtualCam.dll=" + drvVer + ", app=" + VIRTUALCAM_VERSION);
-        } else {
-            logDebug("[DRIVER] VirtualCam.dll verified v" + drvVer);
-        }
-    }
-
     SetPriorityClass(GetCurrentProcess(), HIGH_PRIORITY_CLASS);
     HRESULT hrCom = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
 
-    // Ранняя инициализация WinSock
     WSADATA wsaData{};
     WSAStartup(MAKEWORD(2, 2), &wsaData);
 
@@ -1795,52 +1880,12 @@ int main(int argc, char* argv[]) {
         return 0;
     }
 
-    // Асинхронная проверка и фоновая регистрация драйверов (без блокировки UI и пауз Sleep)
-    std::thread([]() {
-        std::filesystem::path expectedDll = getExpectedVirtualCamDllPath();
-        if (expectedDll.empty() || !std::filesystem::exists(expectedDll)) {
-            return;
-        }
-        bool needCam = !isCameraRegistered();
-        bool needMic = !isMicRegistered();
-
-        if (needCam || needMic) {
-            if (isRunAsAdmin()) {
-                registerAllDrivers();
-            }
-            else {
-                relaunchAsAdmin(L"--register");
-            }
-        }
-    }).detach();
-
-    // --- Инициализация и загрузка полного конфига (ConfigManager) ---
+    // --- Быстрый старт критического пути: Config -> HTTP + WebView2 -> Stream ---
     ConfigManager::instance().load();
     AppConfig cfg = ConfigManager::instance().get();
 
-    bool initShowConsole = cfg.show_console;
-    bool initCloseToTray = cfg.close_to_tray;
+    g_app.setConsoleVisible(cfg.show_console);
     std::wstring targetSkinFile = (cfg.ui_skin == "index3.html") ? L"index3.html" : L"index2.html";
-
-    // --- Инициализация диагностической консоли (только если включена пользователем) ---
-    if (initShowConsole) {
-        g_app.setConsoleVisible(true);
-    } else {
-        g_app.setConsoleVisible(false);
-    }
-
-    DeviceDiscoveryService::instance().start(8888);
-
-    g_httpServer.start(8000);
-
-    if (cfg.auto_check_updates) {
-        UpdateManager::instance().checkForUpdatesAsync(false);
-    }
-
-    std::thread streamThread(videoStreamWorker);
-
-    // Фоновая настройка ADB пробросов и реверса портов (без агрессивного захвата)
-    startUsbAutoConnectWorker();
 
     bool startMinimized = false;
     for (int i = 1; i < argc; ++i) {
@@ -1851,18 +1896,75 @@ int main(int argc, char* argv[]) {
         }
     }
 
+    // Поднимаем HTTP сервер и поток декодера немедленно без ожидания DLL/FS/обновлений
+    DeviceDiscoveryService::instance().start(8888);
+    g_httpServer.start(8000);
+    std::thread streamThread(videoStreamWorker);
+
     GuiWindow gui(GetModuleHandle(nullptr));
-    if (gui.create(L"VirtualCam", 1240, 760, startMinimized)) {
+    bool hasGui = gui.create(L"VirtualCam", 1240, 760, startMinimized);
+    if (hasGui) {
         gui.navigate(L"http://127.0.0.1:8000/" + targetSkinFile);
+    }
+
+    // Тяжёлая фоновая инициализация (после появления окна и старта HTTP)
+    const bool autoCheckUpdates = cfg.auto_check_updates;
+    std::thread startupInitThread([autoCheckUpdates]() {
+        UpdateManager::cleanupPreviousUpdate();
+
+        std::filesystem::path expectedDll = getExpectedVirtualCamDllPath();
+        std::string drvVer = UpdateManager::readInstalledDriverVersion(expectedDll);
+        if (drvVer.empty()) {
+            logDebug("[DRIVER WARN] VirtualCam.dll missing or does not export GetVirtualCamDriverVersion");
+        } else if (drvVer != VIRTUALCAM_VERSION) {
+            logDebug("[DRIVER WARN] Version mismatch: VirtualCam.dll=" + drvVer + ", app=" + VIRTUALCAM_VERSION);
+        } else {
+            logDebug("[DRIVER] VirtualCam.dll verified v" + drvVer);
+        }
+
+        if (!expectedDll.empty() && std::filesystem::exists(expectedDll)) {
+            if (!isCameraRegistered() || !isWin11MfRegistered() || !isMicRegistered()) {
+                logDebug("[DRIVER] Missing/outdated COM registration detected, registering VirtualCam.dll...");
+                if (isRunAsAdmin()) {
+                    bool ok = registerAllDrivers();
+                    logDebug(std::string("[DRIVER] Inline registration ") + (ok ? "succeeded" : "failed"));
+                } else {
+                    bool ok = relaunchAsAdmin(L"--register", true);
+                    logDebug(std::string("[DRIVER] Elevated registration ") + (ok ? "completed" : "canceled/failed"));
+                }
+            }
+            if (!Win11VirtualCamManager::instance().isActive()) {
+                Win11VirtualCamManager::instance().start();
+            }
+        }
+
+        startUsbAutoConnectWorker();
+
+        if (autoCheckUpdates) {
+            g_app.waitConnectFor(2000, []() { return !g_isAppRunning.load(); });
+            if (g_isAppRunning.load()) {
+                UpdateManager::instance().checkForUpdatesAsync(false);
+            }
+        }
+    });
+
+    if (hasGui) {
         gui.runMessageLoop();
     }
 
     g_isAppRunning = false;
     g_isStreamActive = false;
+    g_app.notifyConnect();
+    if (startupInitThread.joinable()) {
+        startupInitThread.join();
+    }
     if (streamThread.joinable()) {
         streamThread.join();
     }
 
+    ExtraCameraManager::instance().stopAll();
+    SecondaryCameraCapture::instance().stop();
+    GpuBackgroundBlur::instance().shutdown();
     DeviceDiscoveryService::instance().stop();
     g_httpServer.stop();
     WSACleanup();

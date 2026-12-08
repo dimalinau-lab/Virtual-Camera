@@ -81,6 +81,7 @@ void GuiWindow::handleHotkeyAction(int hotkeyId) {
                 }
                 httplib::Client cli("http://" + phoneHost + ":8080");
                 cli.set_connection_timeout(1, 0);
+                cli.set_read_timeout(1, 500000);
                 httplib::Headers hdrs;
                 std::string tok = ConfigManager::instance().getTokenForIp(phoneHost);
                 if (!tok.empty()) hdrs.emplace("X-Auth-Token", tok);
@@ -107,6 +108,7 @@ void GuiWindow::handleHotkeyAction(int hotkeyId) {
             }
             httplib::Client cli("http://" + phoneHost + ":8080");
             cli.set_connection_timeout(1, 0);
+            cli.set_read_timeout(1, 500000);
             httplib::Headers hdrs;
             std::string tok = ConfigManager::instance().getTokenForIp(phoneHost);
             if (!tok.empty()) hdrs.emplace("X-Auth-Token", tok);
@@ -290,6 +292,7 @@ void GuiWindow::showTrayMenu() {
             }
             httplib::Client cli("http://" + phoneHost + ":8080");
             cli.set_connection_timeout(1, 0);
+            cli.set_read_timeout(1, 500000);
             httplib::Headers hdrs;
             std::string tok = ConfigManager::instance().getTokenForIp(phoneHost);
             if (!tok.empty()) hdrs.emplace("X-Auth-Token", tok);

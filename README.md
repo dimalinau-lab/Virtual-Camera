@@ -9,7 +9,7 @@
   <a href="#virtualcamnative---посібник-українською">Українська</a>
 </p>
 
-[![Version](https://img.shields.io/badge/version-3.2.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera/releases)
+[![Version](https://img.shields.io/badge/version-3.3.0-blue.svg?style=flat-square)](https://github.com/dimalinau-lab/Virtual-Camera/releases)
 [![C++20](https://img.shields.io/badge/C%2B%2B-20-blue.svg?style=flat-square&logo=cplusplus)](https://isocpp.org/)
 [![DirectShow](https://img.shields.io/badge/Driver-DirectShow%20%2F%20MF-orange.svg?style=flat-square)](https://docs.microsoft.com/en-us/windows/win32/directshow/directshow)
 [![FFmpeg](https://img.shields.io/badge/Decoder-FFmpeg%20HEVC-green.svg?style=flat-square&logo=ffmpeg)](https://ffmpeg.org/)
@@ -178,14 +178,14 @@ Real-time audio/video effects processed inline inside the D3D11 and Audio DSP pi
 ## Quick Start
 
 ### Installation Options
-- **Recommended (One-Click Installer):** Download and run **`VirtualCam_Setup_v3.2.0.exe`** from [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). The installer places binaries into structured `adb/`, `ffmpeg/`, and `web/` folders and registers `VirtualCam.dll`.
+- **Recommended (One-Click Installer):** Download and run **`VirtualCam_Setup_v3.3.0.exe`** from [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). The installer places binaries into structured `adb/`, `ffmpeg/`, and `web/` folders and registers `VirtualCam.dll`.
 - **Fast In-App Auto-Update (Hot-Swap + Rename-Swap):** Existing installations download **`VirtualCam_Update.zip`** from GitHub Releases and swap binaries seamlessly, including locked driver replacement via `VirtualCam.dll.pending`.
-- **Android Companion App:** Download and install **`VirtualCam-v3.2.0.apk`** on your smartphone.
+- **Android Companion App:** Download and install **`VirtualCam-v3.3.0.apk`** on your smartphone.
 - **Manual / Portable:** Unpack `VirtualCam_Update.zip` and run `regsvr32.exe /s VirtualCam.dll` as Administrator.
 
 ### Prerequisites
 - **Operating System:** Windows 10 (1903+) or Windows 11 (64-bit).
-- **Companion App:** VirtualCam Companion (`VirtualCam-v3.2.0.apk`) on Android 8.0+.
+- **Companion App:** VirtualCam Companion (`VirtualCam-v3.3.0.apk`) on Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (bundled with installer).
 
 ### USB Connection (Lowest Latency & Maximum Stability)
@@ -390,14 +390,14 @@ This project is licensed under the **MIT License**. See [`LICENSE`](LICENSE) for
 ## Быстрый запуск
 
 ### Способы установки
-- **Рекомендуемый (в один клик):** Скачайте и запустите **`VirtualCam_Setup_v3.2.0.exe`** из раздела [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Инсталлятор развернёт модули в `adb/`, `ffmpeg/`, `web/` и зарегистрирует `VirtualCam.dll`.
+- **Рекомендуемый (в один клик):** Скачайте и запустите **`VirtualCam_Setup_v3.3.0.exe`** из раздела [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Инсталлятор развернёт модули в `adb/`, `ffmpeg/`, `web/` и зарегистрирует `VirtualCam.dll`.
 - **Быстрое автообновление (Hot-Swap + Rename-Swap):** При наличии установленной версии клиент загружает **`VirtualCam_Update.zip`** и бесшовно обновляет файлы, включая заблокированный драйвер `VirtualCam.dll`.
-- **Приложение Android:** Установите **`VirtualCam-v3.2.0.apk`** на смартфон.
+- **Приложение Android:** Установите **`VirtualCam-v3.3.0.apk`** на смартфон.
 - **Портативная версия:** Распакуйте `VirtualCam_Update.zip` и выполните `regsvr32.exe /s VirtualCam.dll` от имени администратора.
 
 ### Системные требования
 - **ОС:** Windows 10 (1903+) или Windows 11 (64-бит).
-- **Смартфон:** Установленный клиент VirtualCam Companion (`VirtualCam-v3.2.0.apk`) на Android 8.0+.
+- **Смартфон:** Установленный клиент VirtualCam Companion (`VirtualCam-v3.3.0.apk`) на Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (включён в инсталлятор).
 
 ### Подключение по USB (Минимальная задержка)
@@ -536,14 +536,14 @@ regsvr32.exe /u /s bin\VirtualCam.dll
 ## Швидкий старт
 
 ### Варіанти встановлення
-- **Рекомендований (в один клік):** Завантажте та запустіть **`VirtualCam_Setup_v3.2.0.exe`** з розділу [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Інсталятор розгортає модулі в `adb/`, `ffmpeg/`, `web/` та автоматично реєструє `VirtualCam.dll`.
+- **Рекомендований (в один клік):** Завантажте та запустіть **`VirtualCam_Setup_v3.3.0.exe`** з розділу [Releases](https://github.com/dimalinau-lab/Virtual-Camera/releases). Інсталятор розгортає модулі в `adb/`, `ffmpeg/`, `web/` та автоматично реєструє `VirtualCam.dll`.
 - **Швидке безшовне автооновлення (Hot-Swap + Rename-Swap):** Програма завантажує архів **`VirtualCam_Update.zip`** і замінює бінарні файли, включаючи заблокований драйвер `VirtualCam.dll`.
-- **Мобільний додаток Android:** Встановіть **`VirtualCam-v3.2.0.apk`** на смартфон.
+- **Мобільний додаток Android:** Встановіть **`VirtualCam-v3.3.0.apk`** на смартфон.
 - **Портативна версія:** Розпакуйте `VirtualCam_Update.zip` та виконайте `regsvr32.exe /s VirtualCam.dll` від імені адміністратора.
 
 ### Системні вимоги
 - **ОС:** Windows 10 (1903+) або Windows 11 (64-біт).
-- **Мобільний додаток:** Клієнт VirtualCam Companion (`VirtualCam-v3.2.0.apk`) на Android 8.0+.
+- **Мобільний додаток:** Клієнт VirtualCam Companion (`VirtualCam-v3.3.0.apk`) на Android 8.0+.
 - **Visual C++ Redistributable:** 2015–2022 (x64) (входить до інсталятора).
 
 ### Підключення через USB (Найкраща якість та стабільність)

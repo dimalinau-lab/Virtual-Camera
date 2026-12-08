@@ -7,7 +7,7 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 add_compile_definitions(WIN32_LEAN_AND_MEAN CPPHTTPLIB_NO_OPENSSL)
 
 if (MSVC)
-    add_compile_options(/utf-8 /openmp)
+    add_compile_options(/utf-8)
 endif()
 
 # Поиск и подключение OpenMP
@@ -53,6 +53,7 @@ include_directories(
     ${FFMPEG_ROOT}/include
     ${WEBVIEW2_INCLUDE_DIR}
 )
+include_directories(${CMAKE_CURRENT_SOURCE_DIR}/third_party/onnxruntime/include)
 
 # 0. Xiph RNNoise (BSD-3-Clause) - нейросетевое шумоподавление 48 кГц
 add_library(rnnoise STATIC
@@ -85,6 +86,8 @@ add_library(NativeMFVirtualCam SHARED
     src/virtual_camera.hpp
     src/dshow_cam.hpp
     src/vcam_idle_card.hpp
+    src/vcam_pixel_ops.hpp
+    src/vcam_driver_log.hpp
     src/virtual_audio.hpp
     src/mf_shared_mem.hpp
 )
@@ -97,10 +100,14 @@ target_link_libraries(NativeMFVirtualCam PRIVATE
     ole32
     advapi32
     gdi32
+    user32
     shlwapi
     strmiids
 )
-set_target_properties(NativeMFVirtualCam PROPERTIES OUTPUT_NAME "VirtualCam")
+set_target_properties(NativeMFVirtualCam PROPERTIES
+    OUTPUT_NAME "VirtualCam"
+    MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>"
+)
 
 # 2. Исполняемый файл приложения (GUI + стример + локальный HTTP + аудио)
 add_executable(VirtualCamNative
@@ -150,11 +157,15 @@ target_link_libraries(VirtualCamNative PRIVATE
     OpenMP::OpenMP_CXX
 )
 
+if (MSVC)
+    target_compile_options(VirtualCamNative PRIVATE /openmp)
+endif()
+
 set_target_properties(VirtualCamNative PROPERTIES OUTPUT_NAME "VirtualCam")
 
 # Автоопределение версионированных DLL FFmpeg для /DELAYLOAD (устойчиво к смене ABI)
 function(vcam_find_ffmpeg_dll out_var prefix default_name)
-    file(GLOB _dll_matches "${FFMPEG_ROOT}/bin/${prefix}-*.dll")
+    file(GLOB _dll_matches CONFIGURE_DEPENDS "${FFMPEG_ROOT}/bin/${prefix}-*.dll")
     if(_dll_matches)
         list(GET _dll_matches 0 _first_dll)
         get_filename_component(_dll_name "${_first_dll}" NAME)
@@ -167,6 +178,7 @@ endfunction()
 vcam_find_ffmpeg_dll(FFMPEG_AVCODEC_DLL "avcodec" "avcodec-63.dll")
 vcam_find_ffmpeg_dll(FFMPEG_AVUTIL_DLL  "avutil"  "avutil-61.dll")
 vcam_find_ffmpeg_dll(FFMPEG_SWSCALE_DLL "swscale" "swscale-10.dll")
+vcam_find_ffmpeg_dll(FFMPEG_SWRESAMPLE_DLL "swresample" "swresample-7.dll")
 
 target_link_options(VirtualCamNative PRIVATE
     "/DELAYLOAD:${FFMPEG_AVCODEC_DLL}"
@@ -182,11 +194,12 @@ add_custom_command(TARGET VirtualCamNative POST_BUILD
     "${WEBVIEW2_LOADER_DLL}"
     "$<TARGET_FILE_DIR:VirtualCamNative>/WebView2Loader.dll"
     
-    # 2. Копируем все DLL и утилиты FFmpeg в подпапку ffmpeg/
+    # 2. Копируем только необходимые runtime DLL FFmpeg в подпапку ffmpeg/ (без CLI утилит и неиспользуемых библиотек)
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg"
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-    "${FFMPEG_ROOT}/bin"
-    "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFMPEG_ROOT}/bin/${FFMPEG_AVCODEC_DLL}" "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg/${FFMPEG_AVCODEC_DLL}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFMPEG_ROOT}/bin/${FFMPEG_AVUTIL_DLL}" "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg/${FFMPEG_AVUTIL_DLL}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFMPEG_ROOT}/bin/${FFMPEG_SWSCALE_DLL}" "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg/${FFMPEG_SWSCALE_DLL}"
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "${FFMPEG_ROOT}/bin/${FFMPEG_SWRESAMPLE_DLL}" "$<TARGET_FILE_DIR:VirtualCamNative>/ffmpeg/${FFMPEG_SWRESAMPLE_DLL}"
 
     # 3. Копируем веб-ресурсы в подпапку web/
     COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_FILE_DIR:VirtualCamNative>/web"
@@ -204,13 +217,16 @@ add_custom_command(TARGET VirtualCamNative POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/redist/adb.exe" "$<TARGET_FILE_DIR:VirtualCamNative>/adb/adb.exe"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/redist/AdbWinApi.dll" "$<TARGET_FILE_DIR:VirtualCamNative>/adb/AdbWinApi.dll"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/redist/AdbWinUsbApi.dll" "$<TARGET_FILE_DIR:VirtualCamNative>/adb/AdbWinUsbApi.dll"
+
+    # 6. Синхронизируем обратную копию VirtualCamNative.exe с VirtualCam.exe
+    COMMAND ${CMAKE_COMMAND} -E copy_if_different "$<TARGET_FILE:VirtualCamNative>" "$<TARGET_FILE_DIR:VirtualCamNative>/VirtualCamNative.exe"
     
     COMMENT "Копирование DLL зависимостей и структурированных ресурсов в bin..."
 )
 
 enable_testing()
 add_executable(VirtualCamTests tests/unit_tests.cpp src/d3d11_optics_pipeline.cpp src/update_manager.cpp)
-target_link_libraries(VirtualCamTests PRIVATE advapi32 bcrypt d3d11 dxgi d3dcompiler gdi32 ole32 shell32 strmiids winhttp rnnoise)
+target_link_libraries(VirtualCamTests PRIVATE advapi32 bcrypt d3d11 dxgi d3dcompiler gdi32 ole32 shell32 strmiids mfplat mfuuid winhttp rnnoise)
 add_dependencies(VirtualCamTests NativeMFVirtualCam)
 add_test(NAME VirtualCamUnitTests COMMAND VirtualCamTests)
 

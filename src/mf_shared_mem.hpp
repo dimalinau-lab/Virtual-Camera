@@ -69,11 +69,17 @@ struct MFAudioSharedHeader {
 };
 #pragma pack(pop)
 
-// CLSID виртуальной камеры: {E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}
+// CLSID виртуальной камеры DirectShow: {E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}
 inline constexpr GUID CLSID_NativeVirtualCam =
 { 0xe1d3b890, 0x5f16, 0x47d8, { 0x9c, 0x9d, 0x9f, 0x0a, 0x3e, 0x8b, 0x81, 0xb1 } };
 inline constexpr const wchar_t* SZ_CLSID_NativeVirtualCam = L"{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}";
 inline constexpr const char*    SZA_CLSID_NativeVirtualCam = "{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}";
+
+// CLSID виртуальной камеры Windows 11 Media Foundation: {B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}
+inline constexpr GUID CLSID_Win11MFVirtualCam =
+{ 0xb4c9e2a1, 0x7d3f, 0x4e8a, { 0x9c, 0x1b, 0x5f, 0x2a, 0x8d, 0x6e, 0x4c, 0x31 } };
+inline constexpr const wchar_t* SZ_CLSID_Win11MFVirtualCam = L"{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}";
+inline constexpr const char*    SZA_CLSID_Win11MFVirtualCam = "{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}";
 
 // CLSID виртуального микрофона: {A1B2C3D4-E5F6-7890-ABCD-EF0123456789}
 inline constexpr GUID CLSID_VirtualCamNativeMic =

@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <string>
 #include <mutex>
+#include <atomic>
 
 using Microsoft::WRL::ComPtr;
 
@@ -54,7 +55,7 @@ public:
     bool init(int width = 1280, int height = 720);
     bool resize(int width, int height);
     void cleanup();
-    bool isReady() const { return m_initialized; }
+    bool isReady() const { return m_initialized.load(std::memory_order_acquire); }
 
     // Аппаратная обработка Studio Optics и Troll FX на GPU:
     // Принимает входной BGRA кадр и параметры, возвращает обработанный BGRA
@@ -128,7 +129,7 @@ private:
     void renderProcessedToNv12Targets(ID3D11ShaderResourceView* processedSrv, ID3D11Texture2D* yStaging, ID3D11Texture2D* uvStaging);
     bool readbackNv12Staging(ID3D11Texture2D* yStaging, ID3D11Texture2D* uvStaging, UINT yMapFlags, UINT uvMapFlags, uint8_t* dstNv12);
 
-    bool m_initialized = false;
+    std::atomic<bool> m_initialized{ false };
     int m_width = 1280;
     int m_height = 720;
 

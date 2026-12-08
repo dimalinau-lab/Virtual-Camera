@@ -1,10 +1,13 @@
 #include <windows.h>
 #include <dshow.h>
 #include <strsafe.h>
+#include <sddl.h>
+#include <aclapi.h>
 #include "virtual_camera.hpp"
 #include "dshow_cam.hpp"
 #include "virtual_audio.hpp"
 #include "mf_shared_mem.hpp"
+#include "vcam_driver_log.hpp"
 #include "version.hpp"
 
 #pragma comment(lib, "ole32.lib")
@@ -27,6 +30,9 @@ HMODULE g_hModule = nullptr;
 // Фабрика классов для видеокамеры
 class VirtualCamClassFactory : public IClassFactory {
 public:
+    VirtualCamClassFactory() { g_vcamComRefCount.fetch_add(1, std::memory_order_relaxed); }
+    ~VirtualCamClassFactory() { g_vcamComRefCount.fetch_sub(1, std::memory_order_relaxed); }
+
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IClassFactory) {
@@ -50,7 +56,15 @@ public:
         if (!ppv) return E_POINTER;
         *ppv = nullptr;
 
-        if (riid == __uuidof(IMFMediaSource)) {
+        if (riid == __uuidof(IMFActivate)) {
+            auto act = Microsoft::WRL::Make<VirtualCamMFActivate>();
+            if (!act) return E_OUTOFMEMORY;
+            HRESULT hr = act->Initialize();
+            if (FAILED(hr)) return hr;
+            return act->QueryInterface(riid, ppv);
+        }
+
+        if (riid == __uuidof(IMFMediaSource) || riid == __uuidof(IMFMediaSourceEx)) {
             auto source = Microsoft::WRL::Make<VirtualCamMediaSource>();
             if (!source) return E_OUTOFMEMORY;
             HRESULT hr = source->Initialize();
@@ -76,9 +90,66 @@ private:
     long m_refCount = 1;
 };
 
+// Фабрика классов для Windows 11 Media Foundation камеры
+class VirtualCamMFClassFactory : public IClassFactory {
+public:
+    VirtualCamMFClassFactory() { g_vcamComRefCount.fetch_add(1, std::memory_order_relaxed); }
+    ~VirtualCamMFClassFactory() { g_vcamComRefCount.fetch_sub(1, std::memory_order_relaxed); }
+
+    STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == IID_IUnknown || riid == IID_IClassFactory) {
+            *ppv = static_cast<IClassFactory*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = nullptr;
+        return E_NOINTERFACE;
+    }
+
+    STDMETHODIMP_(ULONG) AddRef() override { return InterlockedIncrement(&m_refCount); }
+    STDMETHODIMP_(ULONG) Release() override {
+        ULONG ref = InterlockedDecrement(&m_refCount);
+        if (ref == 0) delete this;
+        return ref;
+    }
+
+    STDMETHODIMP CreateInstance(IUnknown* pUnkOuter, REFIID riid, void** ppv) override {
+        if (pUnkOuter) return CLASS_E_NOAGGREGATION;
+        if (!ppv) return E_POINTER;
+        *ppv = nullptr;
+
+        if (riid == __uuidof(IMFMediaSource) || riid == __uuidof(IMFMediaSourceEx)) {
+            auto source = Microsoft::WRL::Make<VirtualCamMediaSource>();
+            if (!source) return E_OUTOFMEMORY;
+            HRESULT hr = source->Initialize();
+            if (FAILED(hr)) return hr;
+            return source->QueryInterface(riid, ppv);
+        }
+
+        auto act = Microsoft::WRL::Make<VirtualCamMFActivate>();
+        if (!act) return E_OUTOFMEMORY;
+        HRESULT hr = act->Initialize();
+        if (FAILED(hr)) return hr;
+        return act->QueryInterface(riid, ppv);
+    }
+
+    STDMETHODIMP LockServer(BOOL fLock) override {
+        if (fLock) g_vcamComRefCount.fetch_add(1, std::memory_order_relaxed);
+        else g_vcamComRefCount.fetch_sub(1, std::memory_order_relaxed);
+        return S_OK;
+    }
+
+private:
+    long m_refCount = 1;
+};
+
 // Фабрика классов для виртуального микрофона
 class VirtualMicClassFactory : public IClassFactory {
 public:
+    VirtualMicClassFactory() { g_vcamComRefCount.fetch_add(1, std::memory_order_relaxed); }
+    ~VirtualMicClassFactory() { g_vcamComRefCount.fetch_sub(1, std::memory_order_relaxed); }
+
     STDMETHODIMP QueryInterface(REFIID riid, void** ppv) override {
         if (!ppv) return E_POINTER;
         if (riid == IID_IUnknown || riid == IID_IClassFactory) {
@@ -140,6 +211,14 @@ STDAPI DllGetClassObject(REFCLSID rclsid, REFIID riid, void** ppv) {
         return hr;
     }
 
+    if (IsEqualCLSID(rclsid, CLSID_Win11MFVirtualCam)) {
+        auto factory = new (std::nothrow) VirtualCamMFClassFactory();
+        if (!factory) return E_OUTOFMEMORY;
+        HRESULT hr = factory->QueryInterface(riid, ppv);
+        factory->Release();
+        return hr;
+    }
+
     if (IsEqualCLSID(rclsid, CLSID_VirtualCamNativeMic)) {
         auto factory = new (std::nothrow) VirtualMicClassFactory();
         if (!factory) return E_OUTOFMEMORY;
@@ -173,6 +252,8 @@ STDAPI DllUnregisterServer(void) {
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{860BB310-5D01-11D0-BD3B-00A0C911CE86}\\Instance\\Native High-Speed Cam");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
     RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
+    RegDeleteTreeW(HKEY_CLASSES_ROOT, L"CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
 
     // Зачистка реестра для микрофона
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\CLSID\\{33D9A762-90C8-11D0-BD43-00A0C911CE86}\\Instance\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
@@ -185,6 +266,7 @@ STDAPI DllUnregisterServer(void) {
 #ifdef _WIN64
     // Удаляем устаревшие 32-битные записи в WOW6432Node при 64-битной регистрации
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{E1D3B890-5F16-47D8-9C9D-9F0A3E8B81B1}");
+    RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{B4C9E2A1-7D3F-4E8A-9C1B-5F2A8D6E4C31}");
     RegDeleteTreeW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Classes\\WOW6432Node\\CLSID\\{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}");
 #endif
 
@@ -234,6 +316,22 @@ STDAPI DllRegisterServer(void) {
     wchar_t camKeyHKCR[256];
     StringCchPrintfW(camKeyHKCR, 256, L"CLSID\\%s", camClsidStr);
     regInproc(HKEY_CLASSES_ROOT, camKeyHKCR, camFriendlyName);
+
+    // 1.0b. Регистрация Win11 Media Foundation COM-источника (без добавления в DirectShow-категорию)
+    const wchar_t* mfClsidStr = SZ_CLSID_Win11MFVirtualCam;
+    const wchar_t* mfFriendlyName = L"VirtualCam Win11 Camera";
+
+    wchar_t mfKeyHKLM[256];
+    StringCchPrintfW(mfKeyHKLM, 256, L"SOFTWARE\\Classes\\CLSID\\%s", mfClsidStr);
+    LSTATUS stMf = regInproc(HKEY_LOCAL_MACHINE, mfKeyHKLM, mfFriendlyName);
+    if (stMf != ERROR_SUCCESS) {
+        vcamDriverLogHr("REG", "Failed to register Win11 MF CLSID", HRESULT_FROM_WIN32(stMf));
+        return HRESULT_FROM_WIN32(stMf);
+    }
+
+    wchar_t mfKeyHKCR[256];
+    StringCchPrintfW(mfKeyHKCR, 256, L"CLSID\\%s", mfClsidStr);
+    regInproc(HKEY_CLASSES_ROOT, mfKeyHKCR, mfFriendlyName);
 
     // 1.1. Регистрация виртуального микрофона
     const wchar_t* micClsidStr = L"{A1B2C3D4-E5F6-7890-ABCD-EF0123456789}";
@@ -315,5 +413,50 @@ STDAPI DllRegisterServer(void) {
     }
     if (didCoInit) CoUninitialize();
 
+    // Подготавливаем каталог диагностических логов и права на чтение DLL для FrameServer (LocalService) и AppContainer
+    vcamEnsureDriverLogDir();
+    {
+        PSID pSidLS = nullptr;
+        PSID pSidAC = nullptr;
+        ConvertStringSidToSidW(L"S-1-5-19", &pSidLS);
+        ConvertStringSidToSidW(L"S-1-15-2-1", &pSidAC);
+
+        PACL pOldDacl = nullptr;
+        PSECURITY_DESCRIPTOR pSd = nullptr;
+        if (GetNamedSecurityInfoW(szModule, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, &pOldDacl, nullptr, &pSd) == ERROR_SUCCESS) {
+            EXPLICIT_ACCESSW eas[2]{};
+            ULONG count = 0;
+            if (pSidLS) {
+                eas[count].grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+                eas[count].grfAccessMode = GRANT_ACCESS;
+                eas[count].grfInheritance = NO_INHERITANCE;
+                eas[count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+                eas[count].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+                eas[count].Trustee.ptstrName = static_cast<LPWSTR>(pSidLS);
+                count++;
+            }
+            if (pSidAC) {
+                eas[count].grfAccessPermissions = GENERIC_READ | GENERIC_EXECUTE;
+                eas[count].grfAccessMode = GRANT_ACCESS;
+                eas[count].grfInheritance = NO_INHERITANCE;
+                eas[count].Trustee.TrusteeForm = TRUSTEE_IS_SID;
+                eas[count].Trustee.TrusteeType = TRUSTEE_IS_WELL_KNOWN_GROUP;
+                eas[count].Trustee.ptstrName = static_cast<LPWSTR>(pSidAC);
+                count++;
+            }
+            if (count > 0) {
+                PACL pNewDacl = nullptr;
+                if (SetEntriesInAclW(count, eas, pOldDacl, &pNewDacl) == ERROR_SUCCESS && pNewDacl) {
+                    SetNamedSecurityInfoW(szModule, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, nullptr, nullptr, pNewDacl, nullptr);
+                    LocalFree(pNewDacl);
+                }
+            }
+            if (pSd) LocalFree(pSd);
+        }
+        if (pSidLS) LocalFree(pSidLS);
+        if (pSidAC) LocalFree(pSidAC);
+    }
+
+    vcamDriverLogHr("REG", "DllRegisterServer completed", hr);
     return hr;
 }

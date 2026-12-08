@@ -34,6 +34,17 @@ public:
         m_wakeAuthChecker = std::move(checker);
     }
 
+    void setQrPairCallback(std::function<void(const std::string& name, const std::string& ip, const std::string& token)> cb) {
+        std::lock_guard<std::mutex> lock(m_mtx);
+        m_qrPairCallback = std::move(cb);
+    }
+
+    void setPendingQrToken(const std::string& token, int ttlSeconds = 180) {
+        std::lock_guard<std::mutex> lock(m_mtx);
+        m_pendingQrToken = token;
+        m_pendingQrExpiry = std::chrono::steady_clock::now() + std::chrono::seconds(ttlSeconds);
+    }
+
     void start(int listenPort = 8888) {
         if (m_running) return;
         m_running = true;
@@ -44,10 +55,6 @@ public:
 
     void stop() {
         m_running = false;
-        if (m_sock != INVALID_SOCKET) {
-            closesocket(m_sock);
-            m_sock = INVALID_SOCKET;
-        }
         if (m_worker.joinable()) {
             m_worker.join();
         }
@@ -98,18 +105,20 @@ public:
     }
 
     std::vector<DiscoveredDevice> getActiveDevices(int timeoutSec = 5) {
-        std::lock_guard<std::mutex> lock(m_mtx);
-        auto now = std::chrono::steady_clock::now();
         std::vector<DiscoveredDevice> active;
+        {
+            std::lock_guard<std::mutex> lock(m_mtx);
+            auto now = std::chrono::steady_clock::now();
 
-        for (auto it = m_devices.begin(); it != m_devices.end(); ) {
-            auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastSeen).count();
-            if (elapsed > timeoutSec) {
-                it = m_devices.erase(it);
-            }
-            else {
-                active.push_back(it->second);
-                ++it;
+            for (auto it = m_devices.begin(); it != m_devices.end(); ) {
+                auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(now - it->second.lastSeen).count();
+                if (elapsed > timeoutSec) {
+                    it = m_devices.erase(it);
+                }
+                else {
+                    active.push_back(it->second);
+                    ++it;
+                }
             }
         }
 
@@ -193,6 +202,44 @@ private:
                         checker = m_wakeAuthChecker;
                     }
 
+                    // Мгновенное QR-сопряжение: телефон прислал одноразовый pair_token из QR-кода ПК
+                    if (msg.find("\"action\":\"qr_pair\"") != std::string::npos) {
+                        std::string pairTok = extractJson("pair_token");
+                        std::function<void(const std::string&, const std::string&, const std::string&)> qrCb;
+                        bool tokenMatched = false;
+                        {
+                            std::lock_guard<std::mutex> lock(m_mtx);
+                            if (!m_pendingQrToken.empty() &&
+                                std::chrono::steady_clock::now() <= m_pendingQrExpiry &&
+                                pairTok.size() == m_pendingQrToken.size()) {
+                                unsigned char diff = 0;
+                                for (size_t i = 0; i < pairTok.size(); ++i) {
+                                    diff |= static_cast<unsigned char>(pairTok[i] ^ m_pendingQrToken[i]);
+                                }
+                                if (diff == 0) {
+                                    tokenMatched = true;
+                                    m_pendingQrToken.clear(); // одноразовый токен
+                                    qrCb = m_qrPairCallback;
+                                }
+                            }
+                        }
+                        if (tokenMatched) {
+                            if (qrCb) {
+                                // Колбэк сам сохранит токен, вызовет POST /api/connect на телефоне и запустит TCP-подключение
+                                qrCb(devName, ipStr, pairTok);
+                            } else {
+                                {
+                                    std::lock_guard<std::mutex> tgtLock(g_app.targetMutex);
+                                    g_targetIp = ipStr;
+                                    g_targetPort = 8554;
+                                    g_targetMode = "wifi";
+                                }
+                                g_connectRequested = true;
+                                g_app.notifyConnect();
+                            }
+                        }
+                    }
+
                     // Авто-пробуждение стрима только от авторизованного (сопряженного) смартфона с валидным токеном
                     if (msg.find("\"action\":\"wake\"") != std::string::npos || msg.find("\"wake\":true") != std::string::npos) {
                         if (!g_isStreamActive.load() && checker && checker(ipStr, wakeToken)) {
@@ -203,10 +250,15 @@ private:
                                 g_targetMode = "wifi";
                             }
                             g_connectRequested = true;
+                            g_app.notifyConnect();
                         }
                     }
                 }
             }
+        }
+        if (m_sock != INVALID_SOCKET) {
+            closesocket(m_sock);
+            m_sock = INVALID_SOCKET;
         }
     }
 
@@ -217,4 +269,7 @@ private:
     std::mutex m_mtx;
     std::map<std::string, DiscoveredDevice> m_devices;
     std::function<bool(const std::string&, const std::string&)> m_wakeAuthChecker;
+    std::function<void(const std::string&, const std::string&, const std::string&)> m_qrPairCallback;
+    std::string m_pendingQrToken;
+    std::chrono::steady_clock::time_point m_pendingQrExpiry{};
 };

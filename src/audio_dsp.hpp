@@ -197,7 +197,7 @@ public:
         // 2. Нейросетевое шумоподавление RNNoise (48 kHz, фреймы по 480 сэмплов)
         if (m_aiNoiseEnabled && m_rnnoise && m_noiseStrength > 0.001f) {
             for (size_t i = 0; i < count; ++i) {
-                float s = samples[i];
+                float s = std::isfinite(samples[i]) ? samples[i] : 0.0f;
                 m_rnOrigQueue.push_back(s);
                 m_rnInFrame[m_rnInPos++] = s * 32768.0f;
 
@@ -207,6 +207,7 @@ public:
                         float orig = m_rnOrigQueue.front();
                         m_rnOrigQueue.pop_front();
                         float denoised = m_rnOutFrame[k] / 32768.0f;
+                        if (!std::isfinite(denoised)) denoised = 0.0f;
                         float blended = orig * (1.0f - m_noiseStrength) + denoised * m_noiseStrength;
                         m_rnOutQueue.push_back((std::clamp)(blended, -1.0f, 1.0f));
                     }
@@ -214,10 +215,12 @@ public:
                 }
             }
 
-            if (m_rnOutQueue.size() >= count) {
-                for (size_t i = 0; i < count; ++i) {
+            for (size_t i = 0; i < count; ++i) {
+                if (!m_rnOutQueue.empty()) {
                     samples[i] = m_rnOutQueue.front();
                     m_rnOutQueue.pop_front();
+                } else {
+                    samples[i] = 0.0f;
                 }
             }
         }
@@ -225,10 +228,16 @@ public:
         // 3. 3-полосный параметрический эквалайзер
         if (m_eqLowDb != 0.0f || m_eqMidDb != 0.0f || m_eqHighDb != 0.0f) {
             for (size_t i = 0; i < count; ++i) {
-                float s = samples[i];
+                float s = std::isfinite(samples[i]) ? samples[i] : 0.0f;
                 s = m_lowShelf.process(s);
                 s = m_midPeak.process(s);
                 s = m_highShelf.process(s);
+                if (!std::isfinite(s)) {
+                    m_lowShelf.reset();
+                    m_midPeak.reset();
+                    m_highShelf.reset();
+                    s = 0.0f;
+                }
                 samples[i] = s;
             }
         }

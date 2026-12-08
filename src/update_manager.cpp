@@ -17,6 +17,53 @@
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
 
+namespace {
+
+std::filesystem::path getUpdateStagingRoot() {
+    std::error_code ec;
+    wchar_t localAppData[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localAppData)) && localAppData[0] != L'\0') {
+        std::filesystem::path root = std::filesystem::path(localAppData) / L"VirtualCamNative" / L"update_staging";
+        std::filesystem::create_directories(root, ec);
+        if (!ec) return root;
+    }
+    wchar_t tempDir[MAX_PATH] = {};
+    GetTempPathW(MAX_PATH, tempDir);
+    std::filesystem::path fallback = std::filesystem::path(tempDir) / L"VirtualCamNative_Staging";
+    std::filesystem::create_directories(fallback, ec);
+    return fallback;
+}
+
+std::wstring escapePowerShellSingleQuoted(const std::wstring& s) {
+    std::wstring out;
+    out.reserve(s.size() + 8);
+    for (wchar_t ch : s) {
+        if (ch == L'\'') out += L"''";
+        else out.push_back(ch);
+    }
+    return out;
+}
+
+std::wstring base64EncodeUtf16Le(const std::wstring& text) {
+    static constexpr wchar_t kB64[] = L"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const uint8_t* bytes = reinterpret_cast<const uint8_t*>(text.data());
+    const size_t len = text.size() * sizeof(wchar_t);
+    std::wstring out;
+    out.reserve(((len + 2) / 3) * 4);
+    for (size_t i = 0; i < len; i += 3) {
+        uint32_t v = static_cast<uint32_t>(bytes[i]) << 16;
+        if (i + 1 < len) v |= static_cast<uint32_t>(bytes[i + 1]) << 8;
+        if (i + 2 < len) v |= static_cast<uint32_t>(bytes[i + 2]);
+        out.push_back(kB64[(v >> 18) & 0x3F]);
+        out.push_back(kB64[(v >> 12) & 0x3F]);
+        out.push_back((i + 1 < len) ? kB64[(v >> 6) & 0x3F] : L'=');
+        out.push_back((i + 2 < len) ? kB64[v & 0x3F] : L'=');
+    }
+    return out;
+}
+
+} // namespace
+
 UpdateManager& UpdateManager::instance() {
     static UpdateManager s_instance;
     return s_instance;
@@ -382,13 +429,9 @@ bool UpdateManager::installAndQuit() {
     DWORD currentPid = GetCurrentProcessId();
     std::error_code ec;
 
-    wchar_t tempDir[MAX_PATH];
-    GetTempPathW(MAX_PATH, tempDir);
-    std::filesystem::path stagedDir = std::filesystem::path(tempDir) / "VirtualCam_Update";
-    if (!std::filesystem::exists(stagedDir, ec) || std::filesystem::is_empty(stagedDir, ec)) {
-        stagedDir = std::filesystem::path(tempDir) / "VirtualCamNative_Update";
-    }
-    std::filesystem::path scriptPath = std::filesystem::path(tempDir) / (L"vcn_apply_update_" + std::to_wstring(currentPid) + L".cmd");
+    std::filesystem::path stagingRoot = getUpdateStagingRoot();
+    std::filesystem::path stagedDir = stagingRoot / L"VirtualCam_Update";
+    std::filesystem::path scriptPath = stagingRoot / (L"vcn_apply_update_" + std::to_wstring(currentPid) + L".cmd");
 
     if (!std::filesystem::exists(stagedDir, ec) || std::filesystem::is_empty(stagedDir, ec)) {
         stagedDir = appDir / "_update";
@@ -492,9 +535,6 @@ bool UpdateManager::installAndQuit() {
                << "if exist \"" << sStage << "\" (\r\n"
                << "    rmdir /s /q \"" << sStage << "\" >nul 2>&1\r\n"
                << ")\r\n\r\n"
-               << "del /f /q \"%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\iconcache_*.db\" >nul 2>&1\r\n"
-               << "del /f /q \"%LOCALAPPDATA%\\IconCache.db\" >nul 2>&1\r\n"
-               << "taskkill /f /im StartMenuExperienceHost.exe >nul 2>&1\r\n"
                << "ie4uinit.exe -show >nul 2>&1\r\n\r\n"
                << "start \"\" \"" << sExe << "\"\r\n\r\n"
                << "(goto) 2>nul & del \"%~f0\"\r\n";
@@ -505,7 +545,7 @@ bool UpdateManager::installAndQuit() {
         sei.lpFile = scriptPath.c_str();
         sei.lpParameters = nullptr;
         sei.nShow = SW_HIDE;
-        sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOZONECHECKS;
+        sei.fMask = SEE_MASK_FLAG_NO_UI;
         if (!ShellExecuteExW(&sei)) {
             sei.lpVerb = L"open";
             if (!ShellExecuteExW(&sei)) {
@@ -524,13 +564,28 @@ bool UpdateManager::installAndQuit() {
     }
 
     std::string path;
+    std::string expectedSha;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         path = m_info.downloaded_file_path;
+        expectedSha = m_info.expected_sha256;
     }
 
     if (!path.empty() && std::filesystem::exists(path, ec)) {
         std::filesystem::path dlPath(path);
+        if (expectedSha.empty()) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_info.status = "error";
+            m_info.error_message = "Отсутствует контрольная сумма SHA-256 для проверки файла обновления";
+            return false;
+        }
+        std::string recheckSha = computeFileSha256(dlPath);
+        if (recheckSha.empty() || _stricmp(recheckSha.c_str(), expectedSha.c_str()) != 0) {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_info.status = "error";
+            m_info.error_message = "Контрольная сумма SHA-256 файла обновления не прошла повторную проверку";
+            return false;
+        }
         if (hasUnsafeCmdChars(dlPath.wstring())) {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_info.status = "error";
@@ -574,9 +629,6 @@ bool UpdateManager::installAndQuit() {
                    << ") else (\r\n"
                    << "    del \"" << sDl << "\" >nul 2>&1\r\n"
                    << "    echo updated > \"" << sMarker << "\"\r\n"
-                   << "    del /f /q \"%LOCALAPPDATA%\\Microsoft\\Windows\\Explorer\\iconcache_*.db\" >nul 2>&1\r\n"
-                   << "    del /f /q \"%LOCALAPPDATA%\\IconCache.db\" >nul 2>&1\r\n"
-                   << "    taskkill /f /im StartMenuExperienceHost.exe >nul 2>&1\r\n"
                    << "    ie4uinit.exe -show >nul 2>&1\r\n"
                    << ")\r\n"
                    << "start \"\" \"" << sExe << "\"\r\n";
@@ -589,7 +641,7 @@ bool UpdateManager::installAndQuit() {
         sei.lpFile = scriptPath.c_str();
         sei.lpParameters = nullptr;
         sei.nShow = SW_HIDE;
-        sei.fMask = SEE_MASK_FLAG_NO_UI | SEE_MASK_NOZONECHECKS;
+        sei.fMask = SEE_MASK_FLAG_NO_UI;
         if (!ShellExecuteExW(&sei)) {
             sei.lpVerb = L"open";
             if (!ShellExecuteExW(&sei)) {
@@ -914,7 +966,7 @@ bool UpdateManager::crackHttpsUrl(const std::wstring& url, std::wstring& outHost
 bool UpdateManager::fetchHttpsJson(const std::wstring& host, const std::wstring& path, std::string& outBody) {
     if (!isAllowedGitHubHost(host)) return false;
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.0.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -939,7 +991,7 @@ bool UpdateManager::fetchHttpsJson(const std::wstring& host, const std::wstring&
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    LPCWSTR headers = L"User-Agent: VirtualCamNative-Updater/3.0.0\r\nAccept: application/vnd.github+json\r\n";
+    LPCWSTR headers = L"User-Agent: VirtualCamNative-Updater/3.3.0\r\nAccept: application/vnd.github+json\r\n";
     BOOL bResults = WinHttpSendRequest(hRequest, headers, (DWORD)-1L,
                                        WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
 
@@ -983,7 +1035,7 @@ bool UpdateManager::fetchHttpsText(const std::string& url, std::string& outBody)
     INTERNET_PORT curPort = INTERNET_DEFAULT_HTTPS_PORT;
     if (!crackHttpsUrl(currentUrl, curHost, curPath, curPort)) return false;
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.0.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1009,7 +1061,7 @@ bool UpdateManager::fetchHttpsText(const std::string& url, std::string& outBody)
         }
         DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
-        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.0.0\r\n", (DWORD)-1L,
+        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.3.0\r\n", (DWORD)-1L,
                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (bOk) bOk = WinHttpReceiveResponse(hRequest, NULL);
         if (!bOk) {
@@ -1065,18 +1117,17 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         return;
     }
 
-    wchar_t tempDir[MAX_PATH];
-    GetTempPathW(MAX_PATH, tempDir);
+    std::filesystem::path stagingRoot = getUpdateStagingRoot();
     std::wstring targetFilePath;
     if (isZip) {
-        targetFilePath = std::wstring(tempDir) + L"VirtualCam_Update.zip";
+        targetFilePath = (stagingRoot / L"VirtualCam_Update.zip").wstring();
     } else if (url.find("Setup") != std::string::npos || url.find("setup") != std::string::npos) {
-        targetFilePath = std::wstring(tempDir) + L"VirtualCam_Setup_Update.exe";
+        targetFilePath = (stagingRoot / L"VirtualCam_Setup_Update.exe").wstring();
     } else {
-        targetFilePath = std::wstring(tempDir) + L"VirtualCam_Update.exe";
+        targetFilePath = (stagingRoot / L"VirtualCam_Update.exe").wstring();
     }
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.0.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1114,7 +1165,7 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
 
-        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.0.0\r\nAccept: application/octet-stream\r\n", (DWORD)-1L,
+        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.3.0\r\nAccept: application/octet-stream\r\n", (DWORD)-1L,
                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (bOk) bOk = WinHttpReceiveResponse(hRequest, NULL);
         if (!bOk) {
@@ -1235,7 +1286,15 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         }
     }
 
-    if (!expectedSha256.empty()) {
+    if (expectedSha256.empty()) {
+        DeleteFileW(targetFilePath.c_str());
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_info.status = "error";
+        m_info.error_message = "В релизе отсутствует обязательная контрольная сумма SHA-256 (обновление заблокировано)";
+        return;
+    }
+
+    {
         std::string actualSha256 = computeFileSha256(targetFilePath);
         if (actualSha256.empty() || _stricmp(actualSha256.c_str(), expectedSha256.c_str()) != 0) {
             DeleteFileW(targetFilePath.c_str());
@@ -1247,7 +1306,7 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
     }
 
     if (isZip) {
-        std::filesystem::path stagedDir = std::filesystem::path(tempDir) / "VirtualCam_Update";
+        std::filesystem::path stagedDir = stagingRoot / L"VirtualCam_Update";
 
         std::error_code ec;
         std::filesystem::remove_all(stagedDir, ec);
@@ -1259,11 +1318,17 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         std::wstring psExePath = std::wstring(sysDir) + L"\\WindowsPowerShell\\v1.0\\powershell.exe";
         bool tarExists = std::filesystem::exists(tarExePath, ec);
 
+        std::wstring appName;
         std::wstring tarCmd;
         if (tarExists) {
+            appName = tarExePath;
             tarCmd = L"\"" + tarExePath + L"\" -xf \"" + targetFilePath + L"\" -C \"" + stagedDir.wstring() + L"\"";
         } else {
-            tarCmd = L"\"" + psExePath + L"\" -NoProfile -Command \"Expand-Archive -Path '" + targetFilePath + L"' -DestinationPath '" + stagedDir.wstring() + L"' -Force\"";
+            appName = psExePath;
+            const std::wstring psScript =
+                L"Expand-Archive -LiteralPath '" + escapePowerShellSingleQuoted(targetFilePath) +
+                L"' -DestinationPath '" + escapePowerShellSingleQuoted(stagedDir.wstring()) + L"' -Force";
+            tarCmd = L"\"" + psExePath + L"\" -NoProfile -NonInteractive -EncodedCommand " + base64EncodeUtf16Le(psScript);
         }
 
         STARTUPINFOW si{};
@@ -1271,7 +1336,7 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         si.dwFlags = STARTF_USESHOWWINDOW;
         si.wShowWindow = SW_HIDE;
         PROCESS_INFORMATION pi{};
-        if (CreateProcessW(nullptr, &tarCmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+        if (CreateProcessW(appName.c_str(), &tarCmd[0], nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
             WaitForSingleObject(pi.hProcess, 30000);
             DWORD exitCode = 1;
             GetExitCodeProcess(pi.hProcess, &exitCode);

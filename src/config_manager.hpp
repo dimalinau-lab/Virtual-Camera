@@ -6,6 +6,8 @@
 
 #include <string>
 #include <fstream>
+#include <iomanip>
+#include <locale>
 #include <sstream>
 #include <filesystem>
 #include <mutex>
@@ -23,6 +25,21 @@ struct PairedDeviceInfo {
     std::string name;
     std::string ip;
     std::string token;
+};
+
+struct SavedExtraCameraConfig {
+    std::string source_type; // "pc" или "phone"
+    std::string source_id;   // symbolic link или IP
+    std::string name;
+    bool visible = true;
+    int corner = 0;
+    int scale = 28;
+    bool custom_pos = false;
+    float x = 0.0f;
+    float y = 0.0f;
+    bool custom_size = false;
+    float w = 0.28f;
+    float h = 0.28f;
 };
 
 struct AppConfig {
@@ -74,7 +91,17 @@ struct AppConfig {
     bool troll_robot_voice = false;
     bool troll_cctv = false;
     bool troll_fake_lag = false;
+    bool bg_blur_enabled = false;
+    int bg_blur_strength = 4;
+    bool overlay_border = false;
+    std::string overlay_watermark;
+    bool main_custom_rect = false;
+    float main_x = 0.0f;
+    float main_y = 0.0f;
+    float main_w = 1.0f;
+    float main_h = 1.0f;
     std::vector<PairedDeviceInfo> paired_devices;
+    std::vector<SavedExtraCameraConfig> extra_cameras;
 };
 
 class ConfigManager {
@@ -139,7 +166,7 @@ public:
     }
 
     static float extractFloat(const std::string& json, const std::string& key, float defaultVal) {
-        std::regex re("\"" + key + "\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?)");
+        std::regex re("\"" + key + "\"\\s*:\\s*(-?[0-9]+(?:\\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)");
         std::smatch match;
         if (std::regex_search(json, match, re)) {
             try { return std::stof(match[1].str()); } catch (...) {}
@@ -399,6 +426,15 @@ public:
         m_config.troll_robot_voice = extractBool(json, "troll_robot_voice", m_config.troll_robot_voice);
         m_config.troll_cctv = extractBool(json, "troll_cctv", m_config.troll_cctv);
         m_config.troll_fake_lag = extractBool(json, "troll_fake_lag", m_config.troll_fake_lag);
+        m_config.bg_blur_enabled = extractBool(json, "bg_blur_enabled", m_config.bg_blur_enabled);
+        m_config.bg_blur_strength = extractInt(json, "bg_blur_strength", m_config.bg_blur_strength);
+        m_config.overlay_border = extractBool(json, "overlay_border", m_config.overlay_border);
+        m_config.overlay_watermark = extractString(json, "overlay_watermark", m_config.overlay_watermark);
+        m_config.main_custom_rect = extractBool(json, "main_custom_rect", m_config.main_custom_rect);
+        m_config.main_x = extractFloat(json, "main_x", m_config.main_x);
+        m_config.main_y = extractFloat(json, "main_y", m_config.main_y);
+        m_config.main_w = extractFloat(json, "main_w", m_config.main_w);
+        m_config.main_h = extractFloat(json, "main_h", m_config.main_h);
 
         // Парсинг доверенных устройств (белый список сопряженных узлов)
         m_config.paired_devices.clear();
@@ -420,6 +456,36 @@ public:
                 }
             }
             deduplicatePairedDevicesLocked();
+        }
+
+        // Парсинг сохранённых дополнительных камер (позиции, размеры, видимость)
+        m_config.extra_cameras.clear();
+        std::regex reExtraArr(R"("extra_cameras"\s*:\s*\[([\s\S]*?)\])");
+        std::smatch mExtraArr;
+        if (std::regex_search(json, mExtraArr, reExtraArr)) {
+            std::string arrContent = mExtraArr[1].str();
+            std::regex reObj(R"(\{([^{}]*)\})");
+            auto b = std::sregex_iterator(arrContent.begin(), arrContent.end(), reObj);
+            auto e = std::sregex_iterator();
+            for (auto it = b; it != e; ++it) {
+                std::string objStr = "{" + (*it)[1].str() + "}";
+                SavedExtraCameraConfig cam;
+                cam.source_type = extractString(objStr, "source_type", "");
+                cam.source_id = extractString(objStr, "source_id", "");
+                cam.name = extractString(objStr, "name", "");
+                cam.visible = extractBool(objStr, "visible", true);
+                cam.corner = extractInt(objStr, "corner", 0);
+                cam.scale = extractInt(objStr, "scale", 28);
+                cam.custom_pos = extractBool(objStr, "custom_pos", false);
+                cam.x = extractFloat(objStr, "x", 0.0f);
+                cam.y = extractFloat(objStr, "y", 0.0f);
+                cam.custom_size = extractBool(objStr, "custom_size", false);
+                cam.w = extractFloat(objStr, "w", 0.28f);
+                cam.h = extractFloat(objStr, "h", 0.28f);
+                if (!cam.source_id.empty() && (cam.source_type == "pc" || cam.source_type == "phone")) {
+                    m_config.extra_cameras.push_back(std::move(cam));
+                }
+            }
         }
 
         applyConfigToSystem();
@@ -571,6 +637,41 @@ public:
         return m_config.paired_devices;
     }
 
+    std::vector<SavedExtraCameraConfig> getExtraCameras() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        return m_config.extra_cameras;
+    }
+
+    void setExtraCameras(const std::vector<SavedExtraCameraConfig>& cams) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.extra_cameras = cams;
+        saveInternal();
+    }
+
+    void setMainTransform(bool custom, float x, float y, float w, float h) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.main_custom_rect = custom;
+        m_config.main_x = x;
+        m_config.main_y = y;
+        m_config.main_w = w;
+        m_config.main_h = h;
+        saveInternal();
+    }
+
+    void setBgBlurConfig(bool enabled, int strength) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.bg_blur_enabled = enabled;
+        m_config.bg_blur_strength = (std::clamp)(strength, 1, 10);
+        saveInternal();
+    }
+
+    void setOverlayConfig(bool border, const std::string& watermark) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.overlay_border = border;
+        m_config.overlay_watermark = watermark;
+        saveInternal();
+    }
+
     void setRuntimeToken(const std::string& ip, const std::string& token) {
         if (ip.empty() || token.empty()) return;
         std::lock_guard<std::mutex> lock(m_mutex);
@@ -682,7 +783,13 @@ public:
     std::string toJson() {
         std::lock_guard<std::mutex> lock(m_mutex);
         syncLiveGlobalsToConfig();
-        return serializeConfig(m_config);
+        return serializeConfig(m_config, true);
+    }
+
+    std::string toPublicJson() {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        syncLiveGlobalsToConfig();
+        return serializeConfig(m_config, false);
     }
 
 private:
@@ -715,8 +822,10 @@ private:
         std::reverse(deduped.begin(), deduped.end());
         m_config.paired_devices = std::move(deduped);
     }
-    static std::string serializeConfig(const AppConfig& c) {
+    static std::string serializeConfig(const AppConfig& c, bool includeTokens = true) {
         std::ostringstream ss;
+        ss.imbue(std::locale::classic());
+        ss << std::fixed << std::setprecision(4);
         ss << "{\n"
            << "  \"mirror_enabled\": " << (c.mirror_enabled ? "true" : "false") << ",\n"
            << "  \"flip180\": " << (c.flip180 ? "true" : "false") << ",\n"
@@ -764,12 +873,44 @@ private:
            << "  \"troll_robot_voice\": " << (c.troll_robot_voice ? "true" : "false") << ",\n"
            << "  \"troll_cctv\": " << (c.troll_cctv ? "true" : "false") << ",\n"
            << "  \"troll_fake_lag\": " << (c.troll_fake_lag ? "true" : "false") << ",\n"
+           << "  \"bg_blur_enabled\": " << (c.bg_blur_enabled ? "true" : "false") << ",\n"
+           << "  \"bg_blur_strength\": " << c.bg_blur_strength << ",\n"
+           << "  \"overlay_border\": " << (c.overlay_border ? "true" : "false") << ",\n"
+           << "  \"overlay_watermark\": \"" << escapeJsonString(c.overlay_watermark) << "\",\n"
+           << "  \"main_custom_rect\": " << (c.main_custom_rect ? "true" : "false") << ",\n"
+           << "  \"main_x\": " << c.main_x << ",\n"
+           << "  \"main_y\": " << c.main_y << ",\n"
+           << "  \"main_w\": " << c.main_w << ",\n"
+           << "  \"main_h\": " << c.main_h << ",\n"
            << "  \"paired_devices\": [\n";
         for (size_t i = 0; i < c.paired_devices.size(); ++i) {
             ss << "    {\"name\": \"" << escapeJsonString(c.paired_devices[i].name)
-               << "\", \"ip\": \"" << escapeJsonString(c.paired_devices[i].ip)
-               << "\", \"token\": \"" << escapeJsonString(c.paired_devices[i].token) << "\"}";
+               << "\", \"ip\": \"" << escapeJsonString(c.paired_devices[i].ip);
+            if (includeTokens) {
+                ss << "\", \"token\": \"" << escapeJsonString(c.paired_devices[i].token) << "\"}";
+            } else {
+                ss << "\", \"paired\": " << (c.paired_devices[i].token.empty() ? "false" : "true") << "}";
+            }
             if (i + 1 < c.paired_devices.size()) ss << ",";
+            ss << "\n";
+        }
+        ss << "  ],\n"
+           << "  \"extra_cameras\": [\n";
+        for (size_t i = 0; i < c.extra_cameras.size(); ++i) {
+            const auto& ec = c.extra_cameras[i];
+            ss << "    {\"source_type\": \"" << escapeJsonString(ec.source_type)
+               << "\", \"source_id\": \"" << escapeJsonString(ec.source_id)
+               << "\", \"name\": \"" << escapeJsonString(ec.name)
+               << "\", \"visible\": " << (ec.visible ? "true" : "false")
+               << ", \"corner\": " << ec.corner
+               << ", \"scale\": " << ec.scale
+               << ", \"custom_pos\": " << (ec.custom_pos ? "true" : "false")
+               << ", \"x\": " << ec.x
+               << ", \"y\": " << ec.y
+               << ", \"custom_size\": " << (ec.custom_size ? "true" : "false")
+               << ", \"w\": " << ec.w
+               << ", \"h\": " << ec.h << "}";
+            if (i + 1 < c.extra_cameras.size()) ss << ",";
             ss << "\n";
         }
         ss << "  ]\n"

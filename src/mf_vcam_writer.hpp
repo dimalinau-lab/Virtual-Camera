@@ -14,38 +14,59 @@ public:
     static constexpr size_t kMaxFrameSize = 3840ULL * 2160ULL * 3 / 2;
 
     bool start(int width = 1280, int height = 720, int fps = 30) {
+        stop();
         m_width = (std::min)(width, 3840);
         m_height = (std::min)(height, 2160);
-        m_fps = fps > 0 ? fps : 30;
+        m_fps = (fps > 0 && fps <= 240) ? fps : 30;
         m_frameDurationHns = 10000000LL / m_fps;
         m_frameSize = (size_t)m_width * m_height * 3 / 2;
         // Pre-allocate 4K-capable shared memory so dynamic 720p/1080p/4K switches require zero handle reallocation
         size_t totalMem = sizeof(MFVirtualCamHeader) + kMaxFrameSize;
 
-        // Разрешаем чтение и синхронизацию для Windows FrameServer (LocalService) и UWP-приложений (AppContainer)
-        SECURITY_ATTRIBUTES sa{};
-        sa.nLength = sizeof(sa);
-        PSECURITY_DESCRIPTOR pSd = nullptr;
-        SECURITY_ATTRIBUTES* pSa = nullptr;
-        if (ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GR;;;LS)(A;;GR;;;WD)(A;;GR;;;AC)",
-                SDDL_REVISION_1, &pSd, nullptr)) {
-            sa.lpSecurityDescriptor = pSd;
-            pSa = &sa;
-        }
+        // Разрешаем доступ Windows FrameServer (LocalService), UWP (AppContainer) и Low Integrity клиентам
+        auto buildSa = [](const wchar_t* sddlPrimary, const wchar_t* sddlFallback, SECURITY_ATTRIBUTES& sa, PSECURITY_DESCRIPTOR& pSd) -> SECURITY_ATTRIBUTES* {
+            sa = {};
+            sa.nLength = sizeof(sa);
+            pSd = nullptr;
+            if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddlPrimary, SDDL_REVISION_1, &pSd, nullptr) ||
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(sddlFallback, SDDL_REVISION_1, &pSd, nullptr)) {
+                sa.lpSecurityDescriptor = pSd;
+                return &sa;
+            }
+            return nullptr;
+        };
 
-        m_hMutex = CreateMutexA(pSa, FALSE, MF_VCAM_MUTEX_NAME);
-        m_hEvent = CreateEventA(pSa, FALSE, FALSE, MF_VCAM_EVENT_NAME);
-        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, pSa, PAGE_READWRITE, 0, (DWORD)totalMem, MF_VCAM_MEM_NAME);
-        if (pSd) LocalFree(pSd);
+        SECURITY_ATTRIBUTES saMem{};
+        PSECURITY_DESCRIPTOR pSdMem = nullptr;
+        SECURITY_ATTRIBUTES* pSaMem = buildSa(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;LS)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GR;;;WD)S:(ML;;NW;;;LW)",
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;GRGW;;;LS)(A;;GRGW;;;AU)(A;;GRGW;;;AC)(A;;GR;;;WD)",
+            saMem, pSdMem);
+
+        // Для Event требуется SYNCHRONIZE (0x00100000) + EVENT_QUERY_STATE (0x00000001)
+        SECURITY_ATTRIBUTES saEvt{};
+        PSECURITY_DESCRIPTOR pSdEvt = nullptr;
+        SECURITY_ATTRIBUTES* pSaEvt = buildSa(
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100001;;;LS)(A;;0x00100001;;;AU)(A;;0x00100001;;;AC)(A;;0x00100001;;;WD)S:(ML;;NW;;;LW)",
+            L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100001;;;LS)(A;;0x00100001;;;AU)(A;;0x00100001;;;AC)(A;;0x00100001;;;WD)",
+            saEvt, pSdEvt);
+
+        m_hEvent = CreateEventA(pSaEvt, FALSE, FALSE, MF_VCAM_EVENT_NAME);
+        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, pSaMem, PAGE_READWRITE, 0, (DWORD)totalMem, MF_VCAM_MEM_NAME);
+        if (pSdMem) LocalFree(pSdMem);
+        if (pSdEvt) LocalFree(pSdEvt);
 
         if (!m_hMap) {
             std::cerr << "[MF WRITER] Ошибка создания памяти: " << GetLastError() << "\n";
+            stop();
             return false;
         }
 
         m_pBuffer = (uint8_t*)MapViewOfFile(m_hMap, FILE_MAP_ALL_ACCESS, 0, 0, 0);
-        if (!m_pBuffer) return false;
+        if (!m_pBuffer) {
+            stop();
+            return false;
+        }
 
         MFVirtualCamHeader* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pBuffer);
         hdr->magic = 0x4D465643;
@@ -120,6 +141,16 @@ public:
         MFVirtualCamHeader* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pBuffer);
         hdr->writerTick = 0;
         MemoryBarrier();
+    }
+
+    // Seamless Reconnect: удерживает последний валидный кадр активным в OBS/Discord без сброса на Idle Card
+    void keepAliveHeartbeat() {
+        if (!m_pBuffer) return;
+        MFVirtualCamHeader* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pBuffer);
+        g_app.isTallyActive.store(hdr->activeReaders > 0, std::memory_order_relaxed);
+        hdr->writerTick = GetTickCount64();
+        MemoryBarrier();
+        if (m_hEvent) SetEvent(m_hEvent);
     }
 
     void setFps(int fps) {

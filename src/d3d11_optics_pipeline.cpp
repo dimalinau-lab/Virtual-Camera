@@ -1,11 +1,16 @@
 #include "d3d11_optics_pipeline.hpp"
 #include <d3d10.h>
+#include <shlobj.h>
 #include <iostream>
 #include <algorithm>
+#include <filesystem>
+#include <fstream>
+#include <vector>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
 #pragma comment(lib, "d3dcompiler.lib")
+#pragma comment(lib, "shell32.lib")
 
 static const char* g_hlslShaderSource = R"(
 struct VSOutput {
@@ -692,64 +697,135 @@ bool D3D11OpticsPipeline::init(int width, int height) {
     return true;
 }
 
+namespace {
+constexpr uint32_t kShaderCacheMagic = 0x56434458; // 'VCDX'
+constexpr uint32_t kShaderCacheVer   = 1;
+
+uint64_t fnv1a64(const char* data, size_t len) {
+    uint64_t h = 14695981039346656037ULL;
+    for (size_t i = 0; i < len; ++i) {
+        h ^= static_cast<uint8_t>(data[i]);
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+std::filesystem::path getShaderCachePath() {
+    wchar_t localAppData[MAX_PATH] = {};
+    if (SUCCEEDED(SHGetFolderPathW(nullptr, CSIDL_LOCAL_APPDATA, nullptr, 0, localAppData))) {
+        return std::filesystem::path(localAppData) / L"VirtualCamNative" / L"vcam_shaders_sm5.cache";
+    }
+    std::error_code ec;
+    return std::filesystem::temp_directory_path(ec) / L"vcam_shaders_sm5.cache";
+}
+} // namespace
+
 bool D3D11OpticsPipeline::compileShaders() {
-    UINT compileFlags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    constexpr size_t kNumShaders = 8;
+    const size_t srcLen = strlen(g_hlslShaderSource);
+    const uint64_t srcHash = fnv1a64(g_hlslShaderSource, srcLen);
+    const std::filesystem::path cachePath = getShaderCachePath();
 
-    ComPtr<ID3DBlob> vsBlob, psOpticsBlob, psOpticsNv12Blob, psNV12YBlob, psNV12UVBlob, errorBlob;
-
-    // 1. Vertex Shader
-    HRESULT hr = D3DCompile(g_hlslShaderSource, strlen(g_hlslShaderSource), "D3D11OpticsHLSL",
-                            nullptr, nullptr, "VSMain", "vs_5_0", compileFlags, 0, &vsBlob, &errorBlob);
-    if (FAILED(hr)) {
-        if (errorBlob) std::cerr << "[D3D11 HLSL] VS error: " << (char*)errorBlob->GetBufferPointer() << "\n";
-        return false;
-    }
-    hr = m_device->CreateVertexShader(vsBlob->GetBufferPointer(), vsBlob->GetBufferSize(), nullptr, &m_vertexShader);
-    if (FAILED(hr)) return false;
-
-    // 2. Optics & Troll FX Pixel Shader (BGRA Input)
-    hr = D3DCompile(g_hlslShaderSource, strlen(g_hlslShaderSource), "D3D11OpticsHLSL",
-                    nullptr, nullptr, "PS_Optics", "ps_5_0", compileFlags, 0, &psOpticsBlob, &errorBlob);
-    if (FAILED(hr)) {
-        if (errorBlob) std::cerr << "[D3D11 HLSL] PS_Optics error: " << (char*)errorBlob->GetBufferPointer() << "\n";
-        return false;
-    }
-    hr = m_device->CreatePixelShader(psOpticsBlob->GetBufferPointer(), psOpticsBlob->GetBufferSize(), nullptr, &m_opticsPixelShader);
-    if (FAILED(hr)) return false;
-
-    // 3. Optics & Troll FX Pixel Shader (Direct NV12 Input: Y=t1, UV=t2)
-    hr = D3DCompile(g_hlslShaderSource, strlen(g_hlslShaderSource), "D3D11OpticsHLSL",
-                    nullptr, nullptr, "PS_OpticsNv12", "ps_5_0", compileFlags, 0, &psOpticsNv12Blob, &errorBlob);
-    if (FAILED(hr)) {
-        if (errorBlob) std::cerr << "[D3D11 HLSL] PS_OpticsNv12 error: " << (char*)errorBlob->GetBufferPointer() << "\n";
-        return false;
-    }
-    hr = m_device->CreatePixelShader(psOpticsNv12Blob->GetBufferPointer(), psOpticsNv12Blob->GetBufferSize(), nullptr, &m_opticsNv12PixelShader);
-    if (FAILED(hr)) return false;
-
-    // 4-7. Pixel shaders compiled uniformly
     struct PsSpec {
         const char* entry;
         ComPtr<ID3D11PixelShader>* target;
     };
-    const PsSpec psSpecs[] = {
+    const PsSpec psSpecs[7] = {
+        { "PS_Optics",          &m_opticsPixelShader },
+        { "PS_OpticsNv12",      &m_opticsNv12PixelShader },
         { "PS_NV12_Y",          &m_nv12YPixelShader },
         { "PS_NV12_UV",         &m_nv12UVPixelShader },
         { "PS_MotionVectors",   &m_motionVecPixelShader },
         { "PS_MotionSmooth",    &m_motionSmoothPixelShader },
         { "PS_MotionWarpBlend", &m_motionWarpBlendPixelShader },
     };
-    for (const auto& spec : psSpecs) {
-        ComPtr<ID3DBlob> psBlob;
-        hr = D3DCompile(g_hlslShaderSource, strlen(g_hlslShaderSource), "D3D11OpticsHLSL",
-                        nullptr, nullptr, spec.entry, "ps_5_0", compileFlags, 0, &psBlob, &errorBlob);
-        if (FAILED(hr)) {
-            if (errorBlob) std::cerr << "[D3D11 HLSL] " << spec.entry << " error: " << (char*)errorBlob->GetBufferPointer() << "\n";
+
+    auto applyBlobs = [&](const std::vector<std::vector<uint8_t>>& blobs) -> bool {
+        if (blobs.size() != kNumShaders || blobs[0].empty()) return false;
+        if (FAILED(m_device->CreateVertexShader(blobs[0].data(), blobs[0].size(), nullptr, &m_vertexShader))) {
             return false;
         }
-        hr = m_device->CreatePixelShader(psBlob->GetBufferPointer(), psBlob->GetBufferSize(), nullptr, spec.target->GetAddressOf());
-        if (FAILED(hr)) return false;
+        for (size_t i = 0; i < 7; ++i) {
+            if (blobs[i + 1].empty()) return false;
+            if (FAILED(m_device->CreatePixelShader(blobs[i + 1].data(), blobs[i + 1].size(), nullptr, psSpecs[i].target->GetAddressOf()))) {
+                return false;
+            }
+        }
+        return true;
+    };
+
+    // Fast path: load precompiled DXBC shader blobs from disk cache (~1 ms vs ~1500 ms D3DCompile -O3)
+    {
+        std::ifstream in(cachePath, std::ios::binary);
+        if (in.is_open()) {
+            uint32_t magic = 0, ver = 0, count = 0;
+            uint64_t cachedHash = 0;
+            in.read(reinterpret_cast<char*>(&magic), sizeof(magic));
+            in.read(reinterpret_cast<char*>(&ver), sizeof(ver));
+            in.read(reinterpret_cast<char*>(&cachedHash), sizeof(cachedHash));
+            in.read(reinterpret_cast<char*>(&count), sizeof(count));
+            if (in && magic == kShaderCacheMagic && ver == kShaderCacheVer &&
+                cachedHash == srcHash && count == kNumShaders) {
+                std::vector<std::vector<uint8_t>> blobs(kNumShaders);
+                bool readOk = true;
+                for (size_t i = 0; i < kNumShaders; ++i) {
+                    uint32_t sz = 0;
+                    in.read(reinterpret_cast<char*>(&sz), sizeof(sz));
+                    if (!in || sz == 0 || sz > 2 * 1024 * 1024) { readOk = false; break; }
+                    blobs[i].resize(sz);
+                    in.read(reinterpret_cast<char*>(blobs[i].data()), sz);
+                    if (!in) { readOk = false; break; }
+                }
+                if (readOk && applyBlobs(blobs)) {
+                    return true;
+                }
+            }
+        }
     }
+
+    // Slow path (first run only): compile HLSL SM 5.0 and persist binary cache atomically
+    UINT compileFlags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+    std::vector<std::vector<uint8_t>> blobs(kNumShaders);
+
+    auto compileOne = [&](const char* entry, const char* targetProfile, size_t idx) -> bool {
+        ComPtr<ID3DBlob> codeBlob, errorBlob;
+        HRESULT hr = D3DCompile(g_hlslShaderSource, srcLen, "D3D11OpticsHLSL",
+                                nullptr, nullptr, entry, targetProfile, compileFlags, 0, &codeBlob, &errorBlob);
+        if (FAILED(hr) || !codeBlob) {
+            if (errorBlob) std::cerr << "[D3D11 HLSL] " << entry << " error: " << (char*)errorBlob->GetBufferPointer() << "\n";
+            return false;
+        }
+        const uint8_t* ptr = static_cast<const uint8_t*>(codeBlob->GetBufferPointer());
+        blobs[idx].assign(ptr, ptr + codeBlob->GetBufferSize());
+        return true;
+    };
+
+    if (!compileOne("VSMain", "vs_5_0", 0)) return false;
+    for (size_t i = 0; i < 7; ++i) {
+        if (!compileOne(psSpecs[i].entry, "ps_5_0", i + 1)) return false;
+    }
+    if (!applyBlobs(blobs)) return false;
+
+    std::error_code ec;
+    std::filesystem::create_directories(cachePath.parent_path(), ec);
+    std::filesystem::path tmpPath = cachePath;
+    tmpPath += L".tmp";
+    {
+        std::ofstream out(tmpPath, std::ios::binary | std::ios::trunc);
+        if (out.is_open()) {
+            const uint32_t count = static_cast<uint32_t>(kNumShaders);
+            out.write(reinterpret_cast<const char*>(&kShaderCacheMagic), sizeof(kShaderCacheMagic));
+            out.write(reinterpret_cast<const char*>(&kShaderCacheVer), sizeof(kShaderCacheVer));
+            out.write(reinterpret_cast<const char*>(&srcHash), sizeof(srcHash));
+            out.write(reinterpret_cast<const char*>(&count), sizeof(count));
+            for (const auto& b : blobs) {
+                const uint32_t sz = static_cast<uint32_t>(b.size());
+                out.write(reinterpret_cast<const char*>(&sz), sizeof(sz));
+                out.write(reinterpret_cast<const char*>(b.data()), sz);
+            }
+        }
+    }
+    MoveFileExW(tmpPath.c_str(), cachePath.c_str(), MOVEFILE_REPLACE_EXISTING);
 
     return true;
 }
@@ -1318,41 +1394,42 @@ bool D3D11OpticsPipeline::readbackNv12Staging(
     UINT uvMapFlags,
     uint8_t* dstNv12
 ) {
-    D3D11_MAPPED_SUBRESOURCE mapped{};
-    HRESULT hr = m_context->Map(yStaging, 0, D3D11_MAP_READ, yMapFlags, &mapped);
-    if (hr == DXGI_ERROR_WAS_STILL_DRAWING && yMapFlags != 0) {
+    D3D11_MAPPED_SUBRESOURCE mappedY{};
+    HRESULT hrY = m_context->Map(yStaging, 0, D3D11_MAP_READ, yMapFlags, &mappedY);
+    if (hrY == DXGI_ERROR_WAS_STILL_DRAWING && yMapFlags != 0) {
         return false;
     }
-    if (FAILED(hr)) return false;
+    if (FAILED(hrY)) return false;
+
+    D3D11_MAPPED_SUBRESOURCE mappedUV{};
+    HRESULT hrUV = m_context->Map(uvStaging, 0, D3D11_MAP_READ, uvMapFlags, &mappedUV);
+    if (hrUV == DXGI_ERROR_WAS_STILL_DRAWING && uvMapFlags == 0) {
+        hrUV = m_context->Map(uvStaging, 0, D3D11_MAP_READ, 0, &mappedUV);
+    }
+    if (FAILED(hrUV)) {
+        m_context->Unmap(yStaging, 0);
+        return false;
+    }
 
     uint8_t* dstY = dstNv12;
-    if (mapped.RowPitch == (UINT)m_width) {
-        memcpy(dstY, mapped.pData, (size_t)m_width * m_height);
+    if (mappedY.RowPitch == (UINT)m_width) {
+        memcpy(dstY, mappedY.pData, (size_t)m_width * m_height);
     } else {
-        const uint8_t* srcY = reinterpret_cast<const uint8_t*>(mapped.pData);
+        const uint8_t* srcY = reinterpret_cast<const uint8_t*>(mappedY.pData);
         for (int y = 0; y < m_height; ++y) {
-            memcpy(dstY + y * m_width, srcY + y * mapped.RowPitch, m_width);
+            memcpy(dstY + static_cast<size_t>(y) * m_width, srcY + static_cast<size_t>(y) * mappedY.RowPitch, m_width);
         }
     }
     m_context->Unmap(yStaging, 0);
 
-    hr = m_context->Map(uvStaging, 0, D3D11_MAP_READ, uvMapFlags, &mapped);
-    if (hr == DXGI_ERROR_WAS_STILL_DRAWING) {
-        if (uvMapFlags != 0) {
-            return false;
-        }
-        hr = m_context->Map(uvStaging, 0, D3D11_MAP_READ, 0, &mapped);
-    }
-    if (FAILED(hr)) return false;
-
     uint8_t* dstUV = dstNv12 + ((size_t)m_width * m_height);
     const size_t uvRowBytes = (size_t)m_width;
-    if (mapped.RowPitch == (UINT)uvRowBytes) {
-        memcpy(dstUV, mapped.pData, (size_t)m_width * m_height / 2);
+    if (mappedUV.RowPitch == (UINT)uvRowBytes) {
+        memcpy(dstUV, mappedUV.pData, (size_t)m_width * m_height / 2);
     } else {
-        const uint8_t* srcUV = reinterpret_cast<const uint8_t*>(mapped.pData);
+        const uint8_t* srcUV = reinterpret_cast<const uint8_t*>(mappedUV.pData);
         for (int y = 0; y < m_height / 2; ++y) {
-            memcpy(dstUV + y * uvRowBytes, srcUV + y * mapped.RowPitch, uvRowBytes);
+            memcpy(dstUV + static_cast<size_t>(y) * uvRowBytes, srcUV + static_cast<size_t>(y) * mappedUV.RowPitch, uvRowBytes);
         }
     }
     m_context->Unmap(uvStaging, 0);
@@ -1511,11 +1588,14 @@ bool D3D11OpticsPipeline::processD3D11TextureToNv12WithSynth(
     bool* outDidSynth,
     const D3D11ShaderParams& params
 ) {
-    if (!m_initialized || !srcTex || !dstCurrNv12 || inW <= 1 || inH <= 1) {
+    if (!srcTex || !dstCurrNv12 || inW <= 1 || inH <= 1) {
         return false;
     }
 
     std::lock_guard<std::recursive_mutex> lock(m_deviceMutex);
+    if (!m_initialized.load(std::memory_order_acquire) || !m_context) {
+        return false;
+    }
 
     int alignedW = inW & ~1;
     int alignedH = inH & ~1;
@@ -1567,11 +1647,14 @@ bool D3D11OpticsPipeline::processNv12ToNv12WithSynth(
 ) {
     inW &= ~1;
     inH &= ~1;
-    if (!m_initialized || !srcY || !srcUV || !dstCurrNv12 || inW <= 1 || inH <= 1) {
+    if (!srcY || !srcUV || !dstCurrNv12 || inW <= 1 || inH <= 1) {
         return false;
     }
 
     std::lock_guard<std::recursive_mutex> lock(m_deviceMutex);
+    if (!m_initialized.load(std::memory_order_acquire) || !m_context) {
+        return false;
+    }
 
     if (!ensureNv12InputResources(inW, inH)) {
         return false;

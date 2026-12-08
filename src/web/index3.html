@@ -522,12 +522,22 @@
                 <div
                     class="border-t border-gray-300 bg-gray-100 pt-2 pb-2 px-4 flex justify-between items-center text-[11px]">
                     <span data-i18n="pairedDevicesTitle" class="text-gray-600 font-bold">Saved Devices:</span>
-                    <button type="button" onclick="openPairedModal()"
-                        class="text-blue-600 hover:text-blue-800 hover:underline font-bold"
-                        data-i18n="managePaired">Manage</button>
+                    <div class="flex items-center gap-2">
+                        <button type="button" onclick="VcamCore.openQrPairModal()"
+                            class="text-emerald-700 hover:text-emerald-900 hover:underline font-bold">QR</button>
+                        <button type="button" onclick="openPairedModal()"
+                            class="text-blue-600 hover:text-blue-800 hover:underline font-bold"
+                            data-i18n="managePaired">Manage</button>
+                    </div>
                 </div>
             </div>
         </div>
+
+        <!-- QUICK QR PAIR BUTTON -->
+        <button type="button" onclick="VcamCore.openQrPairModal()" title="Быстрое подключение по QR-коду"
+            class="aqua-btn aqua-btn-graphite px-2.5 h-8 text-[11px] font-bold text-black flex items-center justify-center">
+            QR
+        </button>
 
         <!-- QUICK CONTROLS DURING STREAM (Hidden when disconnected) -->
         <div id="liveStreamControls" class="hidden flex items-center gap-2">
@@ -874,6 +884,75 @@
 
             <!-- TAB 2: STUDIO OPTICS & AI -->
             <div id="tabStudio" class="hidden flex-col gap-4">
+                <!-- ЭФФЕКТЫ КАДРА И ВТОРАЯ КАМЕРА -->
+                <fieldset class="border border-gray-400 p-3 rounded bg-white shadow-sm flex flex-col gap-2.5 min-w-0 w-full">
+                    <legend class="text-xs font-bold text-gray-800 px-1">Эффекты кадра и вторая камера</legend>
+
+                    <div class="flex items-center justify-between gap-2 text-xs text-gray-800">
+                        <label class="flex items-center gap-1.5 font-bold cursor-pointer">
+                            <input type="checkbox" id="chkBgBlur"
+                                onchange="VcamCore.updateBgBlur(this.checked, document.getElementById('rngBgBlur').value)">
+                            Размытие фона
+                        </label>
+                        <div class="flex items-center gap-1.5">
+                            <input type="range" id="rngBgBlur" min="1" max="10" value="5" class="w-24"
+                                oninput="document.getElementById('valBgBlur').textContent=this.value; if(document.getElementById('chkBgBlur').checked) VcamCore.updateBgBlur(true, this.value)">
+                            <span id="valBgBlur" class="font-mono text-[11px] w-4 text-right">5</span>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center gap-2 pt-1.5 border-t border-gray-200">
+                        <button type="button" id="btnOverlayBrb" data-active="0"
+                            onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('aqua-btn-blue',a==='1'); VcamCore.updateOverlay({brb:a==='1'})"
+                            class="aqua-btn aqua-btn-graphite flex-1 py-1 text-[11px] font-bold">Скоро вернусь</button>
+                        <button type="button" id="btnOverlayBorder" data-active="0"
+                            onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('aqua-btn-blue',a==='1'); VcamCore.updateOverlay({border:a==='1'})"
+                            class="aqua-btn aqua-btn-graphite flex-1 py-1 text-[11px] font-bold">Рамка камеры</button>
+                    </div>
+
+                    <div class="flex items-center gap-1.5">
+                        <input type="text" id="inpOverlayWatermark" maxlength="48" placeholder="Текст или водяной знак..."
+                            class="flex-1 h-7 px-2 rounded border border-gray-400 text-xs text-black bg-white">
+                        <button type="button"
+                            onclick="VcamCore.updateOverlay({text: document.getElementById('inpOverlayWatermark').value})"
+                            class="aqua-btn aqua-btn-graphite px-2.5 h-7 text-[11px] font-bold">ОК</button>
+                    </div>
+
+                    <div class="flex flex-col gap-1.5 pt-1.5 border-t border-gray-200 text-xs text-gray-800">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="font-bold">Дополнительные камеры</span>
+                            <div class="flex items-center gap-1">
+                                <button type="button" id="btnSceneLock" title="Заблокировать сцену"
+                                    onclick="VcamCore.toggleSceneLock()"
+                                    class="aqua-btn aqua-btn-graphite px-2 h-6 text-[10px] font-bold">🔓 Сцена</button>
+                                <button type="button" title="Обновить список телефонов и камер ПК"
+                                    onclick="VcamCore.loadExtraCameraSources(document.getElementById('selExtraCamSource')); VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), true)"
+                                    class="aqua-btn aqua-btn-graphite px-2 h-6 text-[11px] font-bold">↻</button>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <select id="selExtraCamSource"
+                                onfocus="if(this.options.length<=1) VcamCore.loadExtraCameraSources(this)"
+                                class="flex-1 h-7 px-2 rounded border border-gray-400 text-[11px] bg-white min-w-0">
+                                <option value="">Выберите телефон или камеру ПК...</option>
+                            </select>
+                            <button type="button"
+                                onclick="VcamCore.addExtraCameraFromUi(document.getElementById('selExtraCamSource'), document.getElementById('extraCamerasList'), true)"
+                                class="aqua-btn aqua-btn-blue px-2.5 h-7 text-[11px] font-bold shrink-0">+ Добавить</button>
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                            <input type="text" id="inpExtraPhoneIp" placeholder="Или IP доп. телефона (192.168.1.x)"
+                                class="flex-1 h-6 px-2 rounded border border-gray-400 text-[11px] bg-white min-w-0">
+                            <button type="button"
+                                onclick="VcamCore.addExtraPhoneByIp(document.getElementById('inpExtraPhoneIp'), document.getElementById('extraCamerasList'), true)"
+                                class="aqua-btn aqua-btn-graphite px-2 h-6 text-[10px] font-bold shrink-0">+ IP</button>
+                        </div>
+                        <div id="extraCamerasList" class="flex flex-col gap-1.5">
+                            <div class="text-[11px] text-gray-500 text-center py-1.5">Дополнительные камеры не добавлены</div>
+                        </div>
+                    </div>
+                </fieldset>
+
                 <!-- STUDIO OPTICS & PRO COLOR GRADING (Phase 3) -->
                 <fieldset class="border border-gray-400 p-4 rounded bg-white shadow-sm flex flex-col gap-3 min-w-0 w-full overflow-hidden">
                     <legend class="text-xs font-bold text-gray-800 px-1 flex items-center justify-between w-full">
@@ -1485,7 +1564,7 @@
                     </div>
                     <div class="pt-2 border-t border-gray-200 flex items-center justify-between text-xs">
                         <div class="flex flex-col">
-                            <span class="text-gray-700 text-[11px]">Версия: <b id="appCurrentVersionBadge" class="text-black font-mono">v3.0.0</b></span>
+                            <span class="text-gray-700 text-[11px]">Версия: <b id="appCurrentVersionBadge" class="text-black font-mono">v3.3.0</b></span>
                             <span id="updateCheckStatusText" class="text-[10px] text-gray-500 mt-0.5">Обновления проверяются автоматически</span>
                         </div>
                         <button type="button" id="btnManualCheckUpdate" onclick="manualCheckUpdate()"
@@ -1961,10 +2040,12 @@
             if (!container) return;
             const toast = document.createElement('div');
             toast.className = 'bg-white/90 border border-gray-400 shadow-[0_4px_10px_rgba(0,0,0,0.2)] px-4 py-2 rounded-full text-xs font-bold text-black flex items-center gap-2 pointer-events-auto backdrop-blur-md';
-            toast.innerHTML = `
-        <span class="w-2 h-2 rounded-full bg-blue-500 shadow-inner border border-blue-800"></span>
-        <span>${message}</span>
-        `;
+            const dotEl = document.createElement('span');
+            dotEl.className = 'w-2 h-2 rounded-full bg-blue-500 shadow-inner border border-blue-800';
+            const textEl = document.createElement('span');
+            textEl.textContent = String(message ?? '');
+            toast.appendChild(dotEl);
+            toast.appendChild(textEl);
             container.appendChild(toast);
 
             safeAnime({ targets: toast, translateY: [-20, 0], opacity: [0, 1], duration: 300, easing: 'easeOutQuad' });
@@ -2244,7 +2325,23 @@
                     }
                 } else {
                     if (activeConnectionMode !== 'none') {
-                        setConnected(false);
+                        setConnected(false, null, !!(t && t.canvas_active));
+                    }
+                    // Автономный показ превью (доп. камеры / «Скоро вернусь») без блокировки кнопки подключения
+                    if (t && t.canvas_active) {
+                        if (videoStream && videoStream.classList.contains('hidden')) {
+                            videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
+                            videoStream.classList.remove('hidden');
+                            videoStream.style.opacity = '1';
+                        }
+                        if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
+                    } else if (activeConnectionMode === 'none') {
+                        if (videoStream && !videoStream.classList.contains('hidden')) {
+                            videoStream.classList.add('hidden');
+                            videoStream.style.opacity = '0';
+                            videoStream.src = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'/%3E";
+                        }
+                        if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                     }
                 }
             } catch (e) {
@@ -2270,6 +2367,13 @@
                     }
                     if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
                     if (typeof pollPhoneStatus === 'function') pollPhoneStatus();
+                } else if (t && t.canvas_active) {
+                    if (videoStream) {
+                        videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
+                        videoStream.classList.remove('hidden');
+                        videoStream.style.opacity = '1';
+                    }
+                    if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
                 }
             } catch (_) {}
         };
@@ -2838,7 +2942,7 @@
             });
         }
 
-        function setConnected(connected, mode = null) {
+        function setConnected(connected, mode = null, keepPreview = false) {
             playInterfaceClick();
             if (btnDisconnect) btnDisconnect.disabled = !connected;
             const dict = translations[currentLang];
@@ -2898,13 +3002,15 @@
                 const dock = document.getElementById('capsuleDock');
                 if (dock) { dock.style.opacity = '1'; dock.style.pointerEvents = 'auto'; }
 
-                if (videoStream) {
-                    videoStream.removeAttribute('src');
-                    videoStream.src = "";
-                    videoStream.classList.add('hidden');
-                    videoStream.classList.remove('opacity-100');
+                if (!keepPreview) {
+                    if (videoStream) {
+                        videoStream.removeAttribute('src');
+                        videoStream.src = "";
+                        videoStream.classList.add('hidden');
+                        videoStream.classList.remove('opacity-100');
+                    }
+                    if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                 }
-                if (videoPlaceholder) videoPlaceholder.classList.remove('hidden');
                 if (statsHud) statsHud.classList.add('hidden');
                 if (statusDot) {
                     statusDot.classList.replace('bg-green-500', 'bg-red-500');
@@ -4223,6 +4329,10 @@
             localStorage.removeItem('vcam_user_settings');
             try {
                 let res = await fetch('http://127.0.0.1:8000/api/reset_config', { method: 'POST' });
+                if (window.VcamCore) {
+                    VcamCore.syncStudioEffectsFromConfig({ bg_blur_enabled: false, bg_blur_strength: 4, overlay_border: false, overlay_watermark: '', reset_brb: true });
+                    VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), true);
+                }
                 let defaults = await res.json();
                 if (defaults && typeof defaults === 'object') {
                     applySettingsToUI(defaults);
@@ -4419,7 +4529,7 @@
             const url = (g_updateInfo && g_updateInfo.html_url) 
                 ? g_updateInfo.html_url 
                 : 'https://github.com/dimalinau-lab/Virtual-Camera/releases/latest';
-            window.open(url, '_blank');
+            window.open(url, '_blank', 'noopener,noreferrer');
         }
 
         function openUpdateModal(mode = null) {

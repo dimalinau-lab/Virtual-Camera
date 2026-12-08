@@ -312,9 +312,9 @@ void AudioReceiver::playPcmChunk(const uint8_t* data, size_t size) {
             } else {
                 float inPos = static_cast<float>(f) * 48000.0f / static_cast<float>(sampleRate);
                 UINT32 i0 = static_cast<UINT32>(inPos);
-                UINT32 i1 = (i0 + 1 < inFrames) ? (i0 + 1) : i0;
                 if (i0 >= inFrames) i0 = inFrames - 1;
-                float frac = inPos - static_cast<float>(i0);
+                UINT32 i1 = (i0 + 1 < inFrames) ? (i0 + 1) : i0;
+                float frac = (std::clamp)(inPos - static_cast<float>(i0), 0.0f, 1.0f);
                 sample = ((1.0f - frac) * inSamples[i0] + frac * inSamples[i1]) / 32768.0f;
             }
             for (UINT32 ch = 0; ch < channels; ++ch) {
@@ -331,9 +331,9 @@ void AudioReceiver::playPcmChunk(const uint8_t* data, size_t size) {
             } else {
                 float inPos = static_cast<float>(f) * 48000.0f / static_cast<float>(sampleRate);
                 UINT32 i0 = static_cast<UINT32>(inPos);
-                UINT32 i1 = (i0 + 1 < inFrames) ? (i0 + 1) : i0;
                 if (i0 >= inFrames) i0 = inFrames - 1;
-                float frac = inPos - static_cast<float>(i0);
+                UINT32 i1 = (i0 + 1 < inFrames) ? (i0 + 1) : i0;
+                float frac = (std::clamp)(inPos - static_cast<float>(i0), 0.0f, 1.0f);
                 sample = static_cast<int16_t>((1.0f - frac) * inSamples[i0] + frac * inSamples[i1]);
             }
             for (UINT32 ch = 0; ch < channels; ++ch) {
@@ -731,18 +731,21 @@ void AudioReceiver::audioWorker() {
         playPcmChunk(reinterpret_cast<const uint8_t*>(processedSamples.data()), pcmBytesCount);
 
         if (g_audioShm && g_audioRingBuffer) {
-            if (!g_hAudioMutex || WaitForSingleObject(g_hAudioMutex, 2) == WAIT_OBJECT_0) {
-                uint32_t wPos = g_audioShm->writePos % MF_AUDIO_BUFFER_SIZE;
-                uint32_t rPos = g_audioShm->readPos % MF_AUDIO_BUFFER_SIZE;
+            DWORD waitRes = g_hAudioMutex ? WaitForSingleObject(g_hAudioMutex, 2) : WAIT_OBJECT_0;
+            if (waitRes == WAIT_OBJECT_0 || waitRes == WAIT_ABANDONED) {
+                uint32_t wPos = (g_audioShm->writePos % MF_AUDIO_BUFFER_SIZE) & ~1u;
+                uint32_t rPos = (g_audioShm->readPos % MF_AUDIO_BUFFER_SIZE) & ~1u;
                 uint32_t used = (wPos >= rPos) ? (wPos - rPos) : (MF_AUDIO_BUFFER_SIZE - rPos + wPos);
                 if (used + pcmBytesCount >= MF_AUDIO_BUFFER_SIZE) {
-                    // Сбрасываем старый непрочитанный хвост при переполнении буфера микрофона
-                    rPos = (wPos + static_cast<uint32_t>(pcmBytesCount) + 1) % MF_AUDIO_BUFFER_SIZE;
+                    // Сбрасываем старый непрочитанный хвост с выравниванием на 2-байтную границу PCM16
+                    rPos = (wPos + static_cast<uint32_t>(pcmBytesCount) + 2u) % MF_AUDIO_BUFFER_SIZE;
                     g_audioShm->readPos = rPos;
                 }
                 const uint8_t* pcmBytes = reinterpret_cast<const uint8_t*>(processedSamples.data());
-                for (size_t i = 0; i < pcmBytesCount; ++i) {
-                    g_audioRingBuffer[(wPos + i) % MF_AUDIO_BUFFER_SIZE] = pcmBytes[i];
+                const size_t firstPart = (std::min)(pcmBytesCount, static_cast<size_t>(MF_AUDIO_BUFFER_SIZE - wPos));
+                memcpy(g_audioRingBuffer + wPos, pcmBytes, firstPart);
+                if (pcmBytesCount > firstPart) {
+                    memcpy(g_audioRingBuffer, pcmBytes + firstPart, pcmBytesCount - firstPart);
                 }
                 g_audioShm->writePos = (wPos + static_cast<uint32_t>(pcmBytesCount)) % MF_AUDIO_BUFFER_SIZE;
                 if (g_hAudioMutex) ReleaseMutex(g_hAudioMutex);

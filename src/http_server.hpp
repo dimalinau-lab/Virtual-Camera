@@ -31,6 +31,7 @@ public:
     void updatePreviewFrame(const uint8_t* rgbaData, int width, int height);
     void updatePreviewFrameNv12(const uint8_t* nv12Data, int width, int height);
     void updateTelemetry(float fps, const std::string& bitrate, const std::string& codec);
+    void sendPhoneBitrateAsync(const std::string& phoneIp, int bitrateBps);
     bool hasPreviewSubscribers() const { return m_previewSubscribers.load(std::memory_order_relaxed) > 0; }
 
 private:
@@ -42,6 +43,7 @@ private:
     std::atomic<bool> m_isRunning{ false };
     std::thread m_serverThread;
     std::thread m_previewWorkerThread;
+    std::mutex m_svrMutex;
     httplib::Server* m_pSvr{ nullptr };
 
     std::atomic<int> m_previewSubscribers{ 0 };
