@@ -470,10 +470,10 @@ void GuiWindow::navigate(const std::wstring& urlOrPath) {
                                             const std::wstring prefix = L"navigate:";
                                             if (msg.rfind(prefix, 0) == 0) {
                                                 std::wstring targetSkin = msg.substr(prefix.length());
-                                                if (targetSkin == L"index3.html") {
-                                                    sender->Navigate(L"http://127.0.0.1:8000/index3.html");
+                                                if (targetSkin == L"index2.html" || targetSkin == L"index3.html" || targetSkin == L"index4.html") {
+                                                    sender->Navigate((L"http://127.0.0.1:8000/" + targetSkin).c_str());
                                                 } else {
-                                                    sender->Navigate(L"http://127.0.0.1:8000/index2.html");
+                                                    sender->Navigate(L"http://127.0.0.1:8000/index4.html");
                                                 }
                                             } else if (msg.rfind(L"hotkey:", 0) == 0) {
                                                 std::wstring act = msg.substr(7);
@@ -543,6 +543,24 @@ LRESULT CALLBACK GuiWindow::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPAR
         }
         break;
 
+    case WM_GETMINMAXINFO: {
+        auto* mmi = reinterpret_cast<MINMAXINFO*>(lParam);
+        if (mmi) {
+            int dpi = 96;
+            if (hWnd) {
+                HDC hdc = GetDC(hWnd);
+                if (hdc) {
+                    dpi = GetDeviceCaps(hdc, LOGPIXELSX);
+                    ReleaseDC(hWnd, hdc);
+                }
+            }
+            if (dpi < 96) dpi = 96;
+            mmi->ptMinTrackSize.x = MulDiv(760, dpi, 96);
+            mmi->ptMinTrackSize.y = MulDiv(520, dpi, 96);
+        }
+        return 0;
+    }
+
     case WM_SETTEXT:
         return DefWindowProcW(hWnd, message, wParam, (LPARAM)L"VirtualCam");
 
@@ -567,7 +585,7 @@ LRESULT CALLBACK GuiWindow::WndProc(HWND hWnd, UINT message, WPARAM wParam, LPAR
 
     case WM_APP_NAVIGATE_SKIN:
         if (g_pWindowInstance) {
-            std::wstring skinFile = (wParam == 3) ? L"index3.html" : L"index2.html";
+            std::wstring skinFile = (wParam == 4) ? L"index4.html" : ((wParam == 3) ? L"index3.html" : L"index2.html");
             g_pWindowInstance->navigate(L"http://127.0.0.1:8000/" + skinFile);
         }
         return 0;

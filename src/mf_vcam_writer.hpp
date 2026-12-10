@@ -13,8 +13,12 @@ public:
 
     static constexpr size_t kMaxFrameSize = 3840ULL * 2160ULL * 3 / 2;
 
-    bool start(int width = 1280, int height = 720, int fps = 30) {
+    bool start(int width = 1280, int height = 720, int fps = 30,
+               const char* memName = MF_VCAM_MEM_NAME,
+               const char* evtName = MF_VCAM_EVENT_NAME) {
         stop();
+        const char* actualMemName = (memName && *memName) ? memName : MF_VCAM_MEM_NAME;
+        const char* actualEvtName = (evtName && *evtName) ? evtName : MF_VCAM_EVENT_NAME;
         m_width = (std::min)(width, 3840);
         m_height = (std::min)(height, 2160);
         m_fps = (fps > 0 && fps <= 240) ? fps : 30;
@@ -51,8 +55,9 @@ public:
             L"D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;OW)(A;;0x00100001;;;LS)(A;;0x00100001;;;AU)(A;;0x00100001;;;AC)(A;;0x00100001;;;WD)",
             saEvt, pSdEvt);
 
-        m_hEvent = CreateEventA(pSaEvt, FALSE, FALSE, MF_VCAM_EVENT_NAME);
-        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, pSaMem, PAGE_READWRITE, 0, (DWORD)totalMem, MF_VCAM_MEM_NAME);
+        m_hEvent = CreateEventA(pSaEvt, FALSE, FALSE, actualEvtName);
+        m_hMap = CreateFileMappingA(INVALID_HANDLE_VALUE, pSaMem, PAGE_READWRITE, 0, (DWORD)totalMem, actualMemName);
+        const bool alreadyExists = (m_hMap != nullptr && GetLastError() == ERROR_ALREADY_EXISTS);
         if (pSdMem) LocalFree(pSdMem);
         if (pSdEvt) LocalFree(pSdEvt);
 
@@ -69,23 +74,34 @@ public:
         }
 
         MFVirtualCamHeader* hdr = reinterpret_cast<MFVirtualCamHeader*>(m_pBuffer);
+        uint8_t* dst = m_pBuffer + sizeof(MFVirtualCamHeader);
+        if (alreadyExists) {
+            InterlockedIncrement((volatile LONG*)&hdr->seq);
+            MemoryBarrier();
+        } else {
+            hdr->frameIndex = 0;
+            hdr->activeReaders = 0;
+            hdr->seq = 0;
+        }
+
         hdr->magic = 0x4D465643;
         hdr->width = m_width;
         hdr->height = m_height;
         hdr->strideY = m_width;
         hdr->strideUV = m_width;
         hdr->frameSize = (uint32_t)m_frameSize;
-        hdr->frameIndex = 0;
-        hdr->activeReaders = 0;
-        hdr->seq = 0;
         hdr->writerTick = 0;
         hdr->wantWidth = m_width;
         hdr->wantHeight = m_height;
 
         // Инициализация чёрным цветом NV12 (Y=16, UV=128)
-        uint8_t* dst = m_pBuffer + sizeof(MFVirtualCamHeader);
         memset(dst, 0x10, (size_t)m_width * m_height);
         memset(dst + ((size_t)m_width * m_height), 0x80, (size_t)m_width * m_height / 2);
+
+        if (alreadyExists) {
+            MemoryBarrier();
+            InterlockedIncrement((volatile LONG*)&hdr->seq);
+        }
 
         std::cout << "[MF WRITER] Общая память Media Foundation готова (NV12 "
             << m_width << "x" << m_height << " @" << m_fps << " FPS, Seqlock enabled)\n";
@@ -188,6 +204,12 @@ public:
         InterlockedIncrement((volatile LONG*)&hdr->seq);
         MemoryBarrier();
 
+        hdr->magic = 0x4D465643;
+        hdr->width = static_cast<uint32_t>(m_width);
+        hdr->height = static_cast<uint32_t>(m_height);
+        hdr->strideY = static_cast<uint32_t>(m_width);
+        hdr->strideUV = static_cast<uint32_t>(m_width);
+        hdr->frameSize = static_cast<uint32_t>(m_frameSize);
         hdr->writerTick = GetTickCount64();
         memcpy(dst, nv12Data, m_frameSize);
 

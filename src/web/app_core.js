@@ -299,10 +299,10 @@
         if (!el) return;
         const dict = (typeof translations !== 'undefined' && (translations[lang] || translations.ru || translations.en)) || {};
         if (active) {
-            el.innerText = dict.win11VcamActive || 'Win11 FrameServer + DirectShow активны';
+            el.innerText = dict.win11VcamActive || 'Активен';
             el.dataset.state = 'active';
         } else {
-            el.innerText = dict.win11VcamFallback || (supported ? 'DirectShow (Win11 Standby)' : 'DirectShow (Win10 Fallback)');
+            el.innerText = dict.win11VcamFallback || 'Активен';
             el.dataset.state = 'fallback';
         }
     }
@@ -538,40 +538,80 @@
 
     let qrPollTimer = null;
 
-    function closeQrPairModal() {
+    function closeQrPairModal(immediate) {
         if (qrPollTimer) {
             clearInterval(qrPollTimer);
             qrPollTimer = null;
         }
         const el = document.getElementById('vcamQrPairModal');
-        if (el) el.remove();
+        if (!el) return;
+        if (!immediate && el.dataset && (el.dataset.atelier === '1' || el.dataset.animated === '1')) {
+            el.removeAttribute('id');
+            el.style.pointerEvents = 'none';
+            el.style.opacity = '0';
+            const card = el.firstElementChild;
+            if (card) {
+                card.style.opacity = '0';
+                card.style.transform = 'translateY(8px) scale(0.97)';
+            }
+            setTimeout(() => { if (el.parentNode) el.remove(); }, 260);
+            return;
+        }
+        el.remove();
     }
 
     async function openQrPairModal() {
-        closeQrPairModal();
+        closeQrPairModal(true);
+        const isAtelier = !!(typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'atelier');
+        const isAqua = !isAtelier && !!(typeof document !== 'undefined' && document.querySelector && document.querySelector('.brushed-metal-panel'));
         const modal = document.createElement('div');
         modal.id = 'vcamQrPairModal';
-        modal.style.cssText = 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;';
+        modal.dataset.animated = '1';
+        if (isAtelier) modal.dataset.atelier = '1';
+        modal.style.cssText = isAtelier
+            ? 'position:fixed;inset:0;z-index:9999;background:rgba(15,23,42,0.42);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;transition:opacity 260ms cubic-bezier(0.22,1,0.36,1);'
+            : (isAqua
+                ? 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.45);backdrop-filter:blur(6px);display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;transition:opacity 260ms cubic-bezier(0.22,1,0.36,1);'
+                : 'position:fixed;inset:0;z-index:9999;background:rgba(0,0,0,0.72);backdrop-filter:blur(8px);display:flex;align-items:center;justify-content:center;padding:16px;opacity:0;transition:opacity 260ms cubic-bezier(0.22,1,0.36,1);');
 
         const card = document.createElement('div');
-        card.style.cssText = 'background:#141418;border:1px solid rgba(255,255,255,0.12);border-radius:20px;padding:24px;width:320px;text-align:center;color:#fff;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 24px 60px rgba(0,0,0,0.6);';
+        card.style.cssText = isAtelier
+            ? 'background:#FFFFFF;border:1px solid #B6C0CE;border-radius:16px;padding:24px;width:320px;text-align:center;color:#111827;font-family:inherit;box-shadow:0 16px 40px rgba(15,23,42,0.14);opacity:0;transform:translateY(12px) scale(0.97);transition:opacity 300ms cubic-bezier(0.22,1,0.36,1),transform 300ms cubic-bezier(0.22,1,0.36,1);'
+            : (isAqua
+                ? 'background:linear-gradient(to bottom,#f4f5f7,#e3e5e8);border:1px solid #8a8f99;border-radius:14px;padding:22px;width:320px;text-align:center;color:#1f2937;font-family:inherit;box-shadow:0 18px 44px rgba(0,0,0,0.38);opacity:0;transform:translateY(12px) scale(0.97);transition:opacity 300ms cubic-bezier(0.22,1,0.36,1),transform 300ms cubic-bezier(0.22,1,0.36,1);'
+                : 'background:#141418;border:1px solid rgba(255,255,255,0.12);border-radius:20px;padding:24px;width:320px;text-align:center;color:#fff;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 24px 60px rgba(0,0,0,0.6);opacity:0;transform:translateY(12px) scale(0.97);transition:opacity 300ms cubic-bezier(0.22,1,0.36,1),transform 300ms cubic-bezier(0.22,1,0.36,1);');
+        if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(() => {
+                modal.style.opacity = '1';
+                card.style.opacity = '1';
+                card.style.transform = 'translateY(0) scale(1)';
+            });
+        }
 
         const title = document.createElement('div');
         title.textContent = 'QR-подключение телефона';
-        title.style.cssText = 'font-size:15px;font-weight:700;margin-bottom:6px;';
+        title.style.cssText = (isAtelier || isAqua)
+            ? 'font-size:15px;font-weight:700;color:#111827;margin-bottom:6px;'
+            : 'font-size:15px;font-weight:700;margin-bottom:6px;';
 
         const subtitle = document.createElement('div');
         subtitle.textContent = 'Наведите камеру телефона на QR-код и откройте ссылку VirtualCam';
-        subtitle.style.cssText = 'font-size:11px;color:#a1a1aa;margin-bottom:16px;line-height:1.4;';
+        subtitle.style.cssText = (isAtelier || isAqua)
+            ? 'font-size:12px;color:#475569;margin-bottom:16px;line-height:1.4;'
+            : 'font-size:11px;color:#a1a1aa;margin-bottom:16px;line-height:1.4;';
 
         const canvas = document.createElement('canvas');
         canvas.width = 245;
         canvas.height = 245;
-        canvas.style.cssText = 'display:block;margin:0 auto 14px;border-radius:12px;background:#fff;padding:8px;';
+        canvas.style.cssText = (isAtelier || isAqua)
+            ? 'display:block;margin:0 auto 14px;border-radius:12px;background:#FFFFFF;border:1px solid #CFD6E0;padding:8px;'
+            : 'display:block;margin:0 auto 14px;border-radius:12px;background:#fff;padding:8px;';
 
         const infoEl = document.createElement('div');
         infoEl.textContent = 'Генерация одноразового ключа...';
-        infoEl.style.cssText = 'font-size:11px;color:#34d399;margin-bottom:14px;word-break:break-all;';
+        infoEl.style.cssText = (isAtelier || isAqua)
+            ? 'font-size:11px;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;color:#14532D;margin-bottom:14px;word-break:break-all;'
+            : 'font-size:11px;color:#34d399;margin-bottom:14px;word-break:break-all;';
 
         const btnRow = document.createElement('div');
         btnRow.style.cssText = 'display:flex;gap:8px;justify-content:center;';
@@ -579,13 +619,36 @@
         const refreshBtn = document.createElement('button');
         refreshBtn.type = 'button';
         refreshBtn.textContent = 'Обновить QR';
-        refreshBtn.style.cssText = 'flex:1;padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.08);color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
+        refreshBtn.style.cssText = isAtelier
+            ? 'flex:1;padding:8px 12px;border-radius:8px;border:1px solid #B6C0CE;background:#EEF1F5;color:#111827;font-size:12px;font-weight:600;cursor:pointer;transition:background 240ms cubic-bezier(0.22,1,0.36,1),border-color 240ms cubic-bezier(0.22,1,0.36,1),transform 160ms cubic-bezier(0.22,1,0.36,1);'
+            : (isAqua
+                ? 'flex:1;padding:8px 12px;border-radius:999px;border:1px solid #8a8f99;background:linear-gradient(to bottom,#ffffff,#d5d8de);color:#111827;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 1px 3px rgba(0,0,0,0.2);transition:filter 180ms ease,transform 160ms cubic-bezier(0.22,1,0.36,1);'
+                : 'flex:1;padding:8px 12px;border-radius:10px;border:1px solid rgba(255,255,255,0.15);background:rgba(255,255,255,0.08);color:#fff;font-size:12px;font-weight:600;cursor:pointer;transition:background 220ms cubic-bezier(0.22,1,0.36,1),transform 160ms cubic-bezier(0.22,1,0.36,1);');
 
         const closeBtn = document.createElement('button');
         closeBtn.type = 'button';
         closeBtn.textContent = 'Закрыть';
-        closeBtn.style.cssText = 'flex:1;padding:8px 12px;border-radius:10px;border:none;background:#e11d48;color:#fff;font-size:12px;font-weight:600;cursor:pointer;';
-        closeBtn.onclick = closeQrPairModal;
+        closeBtn.style.cssText = isAtelier
+            ? 'flex:1;padding:8px 12px;border-radius:8px;border:1px solid #1E40AF;background:#1D4ED8;color:#FFFFFF;font-size:12px;font-weight:600;cursor:pointer;transition:background 240ms cubic-bezier(0.22,1,0.36,1),border-color 240ms cubic-bezier(0.22,1,0.36,1),transform 160ms cubic-bezier(0.22,1,0.36,1);'
+            : (isAqua
+                ? 'flex:1;padding:8px 12px;border-radius:999px;border:1px solid #1e40af;background:linear-gradient(to bottom,#60a5fa,#2563eb);color:#FFFFFF;font-size:12px;font-weight:700;cursor:pointer;box-shadow:0 2px 5px rgba(37,99,235,0.35);transition:filter 180ms ease,transform 160ms cubic-bezier(0.22,1,0.36,1);'
+                : 'flex:1;padding:8px 12px;border-radius:10px;border:none;background:#e11d48;color:#fff;font-size:12px;font-weight:600;cursor:pointer;transition:background 220ms cubic-bezier(0.22,1,0.36,1),transform 160ms cubic-bezier(0.22,1,0.36,1);');
+        if (isAtelier) {
+            refreshBtn.onmouseenter = () => { refreshBtn.style.background = '#E3E7EE'; refreshBtn.style.borderColor = '#94A3B8'; };
+            refreshBtn.onmouseleave = () => { refreshBtn.style.background = '#EEF1F5'; refreshBtn.style.borderColor = '#B6C0CE'; refreshBtn.style.transform = ''; };
+            closeBtn.onmouseenter = () => { closeBtn.style.background = '#1E40AF'; };
+            closeBtn.onmouseleave = () => { closeBtn.style.background = '#1D4ED8'; closeBtn.style.transform = ''; };
+        } else if (!isAqua) {
+            refreshBtn.onmouseenter = () => { refreshBtn.style.background = 'rgba(255,255,255,0.15)'; };
+            refreshBtn.onmouseleave = () => { refreshBtn.style.background = 'rgba(255,255,255,0.08)'; refreshBtn.style.transform = ''; };
+            closeBtn.onmouseenter = () => { closeBtn.style.background = '#be123c'; };
+            closeBtn.onmouseleave = () => { closeBtn.style.background = '#e11d48'; closeBtn.style.transform = ''; };
+        }
+        refreshBtn.onpointerdown = () => { refreshBtn.style.transform = 'scale(0.97)'; };
+        refreshBtn.onpointerup = () => { refreshBtn.style.transform = ''; };
+        closeBtn.onpointerdown = () => { closeBtn.style.transform = 'scale(0.97)'; };
+        closeBtn.onpointerup = () => { closeBtn.style.transform = ''; };
+        closeBtn.onclick = () => closeQrPairModal();
 
         modal.onclick = function (e) { if (e.target === modal) closeQrPairModal(); };
         btnRow.appendChild(refreshBtn);
@@ -620,9 +683,11 @@
                         }
                     }
                 }
-                infoEl.textContent = `ПК: ${data.name} (${data.ip}) · AES-256-GCM`;
+                infoEl.textContent = '';
+                infoEl.style.display = 'none';
             } catch (err) {
-                infoEl.style.color = '#fb7185';
+                infoEl.style.display = 'block';
+                infoEl.style.color = (isAtelier || isAqua) ? '#B91C1C' : '#fb7185';
                 infoEl.textContent = 'Ошибка генерации QR-кода';
             }
         }
@@ -664,10 +729,62 @@
         if (opts.brb !== undefined) q.push('brb=' + (opts.brb ? 'true' : 'false'));
         if (opts.border !== undefined) q.push('border=' + (opts.border ? 'true' : 'false'));
         if (opts.text !== undefined) q.push('text=' + encodeURIComponent(String(opts.text)));
+        if (opts.wm_x !== undefined) q.push('wm_x=' + Number(opts.wm_x).toFixed(4));
+        if (opts.wm_y !== undefined) q.push('wm_y=' + Number(opts.wm_y).toFixed(4));
+        if (opts.wm_scale !== undefined) q.push('wm_scale=' + Number(opts.wm_scale).toFixed(4));
+        if (opts.reset_wm !== undefined) q.push('reset_wm=' + (opts.reset_wm ? 'true' : 'false'));
+        if (opts.commit !== undefined) q.push('commit=' + (opts.commit ? '1' : '0'));
         try {
             const res = await fetch('/api/overlay' + (q.length ? '?' + q.join('&') : ''), { method: 'POST' });
-            return await res.json();
+            const data = await res.json();
+            if (data && data.watermark) {
+                _watermarkCache = data.watermark;
+                syncInteractivePreviewOverlay();
+                updateWatermarkToggleButtonUi(data.watermark.text);
+            }
+            return data;
         } catch (_) { return null; }
+    }
+
+    function updateWatermarkToggleButtonUi(liveText) {
+        if (typeof document === 'undefined') return;
+        const btn = document.getElementById('btnWatermarkToggle');
+        if (!btn) return;
+        const inp = document.getElementById('inpOverlayWatermark');
+        const activeText = typeof liveText === 'string'
+            ? liveText
+            : (_watermarkCache && typeof _watermarkCache.text === 'string' ? _watermarkCache.text : '');
+        const curInput = inp ? inp.value : '';
+        const isShown = activeText.length > 0 && (curInput.trim() === '' || curInput === activeText);
+        btn.dataset.active = isShown ? '1' : '0';
+        btn.textContent = isShown ? 'Снять' : 'Вывести';
+        if (btn.classList.contains('aqua-btn')) {
+            btn.classList.toggle('aqua-btn-red', isShown);
+            btn.classList.toggle('aqua-btn-graphite', !isShown);
+        } else {
+            btn.className = isShown
+                ? 'h-8 px-3 rounded-xl bg-rose-500/20 border border-rose-500/40 hover:bg-rose-500/30 text-xs font-semibold text-rose-300 shrink-0 transition-colors'
+                : 'h-8 px-3 rounded-xl bg-white/10 border border-transparent hover:bg-white/20 text-xs font-semibold text-white shrink-0 transition-colors';
+        }
+    }
+
+    async function toggleWatermarkOverlay() {
+        const inp = typeof document !== 'undefined' ? document.getElementById('inpOverlayWatermark') : null;
+        const btn = typeof document !== 'undefined' ? document.getElementById('btnWatermarkToggle') : null;
+        const activeText = _watermarkCache && typeof _watermarkCache.text === 'string' ? _watermarkCache.text : '';
+        const txt = inp ? inp.value : '';
+        const shouldHide = btn ? (btn.dataset.active === '1') : (activeText.length > 0 && txt === activeText);
+        if (shouldHide) {
+            const savedText = txt;
+            const res = await updateOverlay({ text: '' });
+            if (inp && savedText) inp.value = savedText;
+            updateWatermarkToggleButtonUi('');
+            return res;
+        }
+        const nextText = txt.trim() ? txt : activeText;
+        const res = await updateOverlay({ text: nextText });
+        updateWatermarkToggleButtonUi(res && res.watermark ? res.watermark.text : nextText);
+        return res;
     }
 
     async function loadPipDevices(selectEl) {
@@ -762,12 +879,15 @@
 
     function renderExtraCameraLayers(containerEl, layers, isAqua) {
         if (!containerEl) return;
+        const isAtelier = !!(typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'atelier');
         containerEl.innerHTML = '';
         if (!Array.isArray(layers) || layers.length === 0) {
             const empty = document.createElement('div');
-            empty.className = isAqua
-                ? 'text-[11px] text-gray-500 text-center py-1.5'
-                : 'text-[11px] text-zinc-500 text-center py-1.5';
+            empty.className = isAtelier
+                ? 'pip-empty'
+                : (isAqua
+                    ? 'text-[11px] text-gray-500 text-center py-1.5'
+                    : 'text-[11px] text-zinc-500 text-center py-1.5');
             empty.textContent = 'Дополнительные камеры не добавлены';
             containerEl.appendChild(empty);
             return;
@@ -784,30 +904,41 @@
 
         for (const layer of layers) {
             const card = document.createElement('div');
-            card.className = isAqua
-                ? 'p-2 rounded border border-gray-300 bg-gray-50 flex flex-col gap-1.5'
-                : 'p-2 rounded-xl bg-black/40 border border-white/10 flex flex-col gap-1.5';
+            card.className = isAtelier
+                ? 'pip-card'
+                : (isAqua
+                    ? 'p-2 rounded border border-gray-300 bg-gray-50 flex flex-col gap-1.5'
+                    : 'p-2 rounded-xl bg-black/40 border border-white/10 flex flex-col gap-1.5');
 
             const top = document.createElement('div');
-            top.className = 'flex items-center justify-between gap-1.5';
+            top.className = isAtelier ? 'pip-head' : 'flex items-center justify-between gap-1.5';
 
             const left = document.createElement('div');
-            left.className = 'flex items-center gap-1.5 min-w-0';
+            left.className = isAtelier ? 'pip-identity' : 'flex items-center gap-1.5 min-w-0';
 
             const dot = document.createElement('span');
             const dotColor = layer.live ? '#10b981' : (layer.status === 'offline' ? '#ef4444' : '#f59e0b');
-            dot.style.cssText = 'width:7px;height:7px;border-radius:50%;flex-shrink:0;background:' + dotColor + ';';
+            if (isAtelier) {
+                dot.className = 'pip-dot';
+                dot.style.background = dotColor;
+            } else {
+                dot.style.cssText = 'width:7px;height:7px;border-radius:50%;flex-shrink:0;background:' + dotColor + ';';
+            }
 
             const badge = document.createElement('span');
-            badge.className = isAqua
-                ? 'text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-bold shrink-0'
-                : 'text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 font-medium shrink-0';
+            badge.className = isAtelier
+                ? 'pip-badge'
+                : (isAqua
+                    ? 'text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-800 font-bold shrink-0'
+                    : 'text-[10px] px-1.5 py-0.5 rounded bg-white/10 text-zinc-300 font-medium shrink-0');
             badge.textContent = layer.source_type === 'phone' ? 'Телефон' : 'ПК';
 
             const title = document.createElement('span');
-            title.className = isAqua
-                ? 'text-[11px] font-bold text-gray-800 truncate'
-                : 'text-[11px] font-medium text-zinc-200 truncate';
+            title.className = isAtelier
+                ? 'pip-name'
+                : (isAqua
+                    ? 'text-[11px] font-bold text-gray-800 truncate'
+                    : 'text-[11px] font-medium text-zinc-200 truncate');
             title.textContent = layer.name || layer.source_id;
             title.title = layer.source_id;
 
@@ -816,16 +947,18 @@
             left.appendChild(title);
 
             const actions = document.createElement('div');
-            actions.className = 'flex items-center gap-1 shrink-0';
+            actions.className = isAtelier ? 'pip-actions' : 'flex items-center gap-1 shrink-0';
 
             if (layer.source_type === 'phone') {
                 const flipBtn = document.createElement('button');
                 flipBtn.type = 'button';
                 flipBtn.textContent = '⇄';
                 flipBtn.title = 'Переключить фронтальную/основную камеру ЭТОГО телефона';
-                flipBtn.className = isAqua
-                    ? 'px-1.5 h-5 rounded bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold leading-none'
-                    : 'px-1.5 h-5 rounded-lg bg-sky-500/20 hover:bg-sky-500/40 text-sky-300 text-[10px] font-bold leading-none flex items-center justify-center';
+                flipBtn.className = isAtelier
+                    ? 'pip-action-btn'
+                    : (isAqua
+                        ? 'px-1.5 h-5 rounded bg-blue-100 hover:bg-blue-200 text-blue-800 text-[10px] font-bold leading-none'
+                        : 'px-1.5 h-5 rounded-lg bg-sky-500/20 hover:bg-sky-500/40 text-sky-300 text-[10px] font-bold leading-none flex items-center justify-center');
                 flipBtn.onclick = function () {
                     fetch('/api/extra_cameras/phone_action?id=' + encodeURIComponent(layer.id) + '&action=switch_camera', { method: 'POST' });
                 };
@@ -837,9 +970,11 @@
                 upBtn.type = 'button';
                 upBtn.textContent = '↑';
                 upBtn.title = 'Поднять слой выше (поверх других)';
-                upBtn.className = isAqua
-                    ? 'px-1 h-5 rounded bg-gray-200 hover:bg-gray-300 text-gray-800 text-[10px] font-bold leading-none'
-                    : 'w-5 h-5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-200 text-[10px] font-bold leading-none flex items-center justify-center';
+                upBtn.className = isAtelier
+                    ? 'pip-action-btn'
+                    : (isAqua
+                        ? 'px-1 h-5 rounded bg-gray-200 hover:bg-gray-300 text-gray-800 text-[10px] font-bold leading-none'
+                        : 'w-5 h-5 rounded-lg bg-white/10 hover:bg-white/20 text-zinc-200 text-[10px] font-bold leading-none flex items-center justify-center');
                 upBtn.onclick = async function () {
                     const res = await fetch('/api/extra_cameras/reorder?id=' + encodeURIComponent(layer.id) + '&dir=up', { method: 'POST' });
                     const d = await res.json();
@@ -868,20 +1003,36 @@
             const visChk = document.createElement('input');
             visChk.type = 'checkbox';
             visChk.checked = !!layer.visible;
-            visChk.title = 'Показать / скрыть камеру';
-            visChk.className = 'cursor-pointer accent-emerald-500';
+            if (!isAtelier) {
+                visChk.title = 'Показать / скрыть камеру';
+                visChk.className = 'cursor-pointer accent-emerald-500';
+            }
             visChk.onchange = async function () {
                 const res = await fetch('/api/extra_cameras/update?id=' + encodeURIComponent(layer.id) + '&visible=' + (visChk.checked ? 'true' : 'false'), { method: 'POST' });
                 try { const d = await res.json(); if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers); } catch (_) {}
             };
 
+            let visControl = visChk;
+            if (isAtelier) {
+                const swWrap = document.createElement('label');
+                swWrap.className = 'sw-wrap is-sm';
+                swWrap.title = 'Показать / скрыть камеру';
+                const swTrack = document.createElement('span');
+                swTrack.className = 'sw-track';
+                swWrap.appendChild(visChk);
+                swWrap.appendChild(swTrack);
+                visControl = swWrap;
+            }
+
             const delBtn = document.createElement('button');
             delBtn.type = 'button';
             delBtn.textContent = '×';
             delBtn.title = 'Удалить камеру';
-            delBtn.className = isAqua
-                ? 'px-1.5 h-5 rounded bg-red-100 hover:bg-red-200 text-red-700 text-xs font-bold leading-none'
-                : 'w-5 h-5 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 text-xs font-bold leading-none flex items-center justify-center';
+            delBtn.className = isAtelier
+                ? 'pip-action-btn is-danger'
+                : (isAqua
+                    ? 'px-1.5 h-5 rounded bg-red-100 hover:bg-red-200 text-red-700 text-xs font-bold leading-none'
+                    : 'w-5 h-5 rounded-lg bg-rose-500/20 hover:bg-rose-500/40 text-rose-300 text-xs font-bold leading-none flex items-center justify-center');
             delBtn.onclick = async function () {
                 const res = await fetch('/api/extra_cameras/remove?id=' + encodeURIComponent(layer.id), { method: 'POST' });
                 const data = await res.json();
@@ -891,18 +1042,20 @@
                 }
             };
 
-            actions.appendChild(visChk);
+            actions.appendChild(visControl);
             actions.appendChild(delBtn);
             top.appendChild(left);
             top.appendChild(actions);
 
             const controls = document.createElement('div');
-            controls.className = 'flex items-center gap-1.5';
+            controls.className = isAtelier ? 'pip-controls' : 'flex items-center gap-1.5';
 
             const selCorner = document.createElement('select');
-            selCorner.className = isAqua
-                ? 'h-6 px-1 rounded border border-gray-400 text-[10px] bg-white'
-                : 'h-6 px-1.5 rounded-lg bg-zinc-900 border border-white/10 text-[10px] text-zinc-200';
+            selCorner.className = isAtelier
+                ? 'field-select pip-corner'
+                : (isAqua
+                    ? 'h-6 px-1 rounded border border-gray-400 text-[10px] bg-white'
+                    : 'h-6 px-1.5 rounded-lg bg-zinc-900 border border-white/10 text-[10px] text-zinc-200');
             for (const [val, label] of corners) {
                 const opt = document.createElement('option');
                 opt.value = val;
@@ -920,17 +1073,23 @@
             rng.min = '10';
             rng.max = '80';
             rng.value = String(layer.scale || 28);
-            rng.className = isAqua ? 'flex-1' : 'flex-1 accent-emerald-500 h-1.5';
+            rng.className = isAtelier ? 'pip-scale-range' : (isAqua ? 'flex-1' : 'flex-1 accent-emerald-500 h-1.5');
 
             const lbl = document.createElement('span');
-            lbl.className = isAqua
-                ? 'text-[10px] font-mono text-gray-700 w-7 text-right'
-                : 'text-[10px] font-mono text-zinc-400 w-7 text-right';
+            lbl.className = isAtelier
+                ? 'pip-scale-val'
+                : (isAqua
+                    ? 'text-[10px] font-mono text-gray-700 w-7 text-right'
+                    : 'text-[10px] font-mono text-zinc-400 w-7 text-right');
             lbl.textContent = (layer.scale || 28) + '%';
 
-            rng.oninput = function () {
+            rng.oninput = async function () {
                 lbl.textContent = rng.value + '%';
-                fetch('/api/extra_cameras/update?id=' + encodeURIComponent(layer.id) + '&scale=' + encodeURIComponent(rng.value), { method: 'POST' });
+                try {
+                    const res = await fetch('/api/extra_cameras/update?id=' + encodeURIComponent(layer.id) + '&scale=' + encodeURIComponent(rng.value), { method: 'POST' });
+                    const d = await res.json();
+                    if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers);
+                } catch (_) {}
             };
 
             controls.appendChild(selCorner);
@@ -945,6 +1104,7 @@
 
     let _extraLayersCache = [];
     let _mainTransformCache = { custom: false, x: 0, y: 0, w: 1, h: 1 };
+    let _watermarkCache = null;
     let _primaryStreamingCache = false;
     let _isDraggingLayer = false;
     let _isHoveringLayer = false;
@@ -955,9 +1115,42 @@
 
     function updateSceneLockButtonUi() {
         const btn = document.getElementById('btnSceneLock');
-        if (!btn) return;
-        btn.textContent = _sceneLocked ? '🔒 Забл.' : '🔓 Сцена';
-        btn.title = _sceneLocked ? 'Разблокировать перетаскивание камер на превью' : 'Заблокировать сцену (скрыть рамки на превью)';
+        const qBtn = document.getElementById('btnQuickSceneEdit');
+        const isAtelier = !!(typeof document !== 'undefined' && document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'atelier');
+        const isAqua = !isAtelier && !!(typeof document !== 'undefined' && document.querySelector && document.querySelector('.brushed-metal-panel'));
+        const editingActive = !_sceneLocked;
+        if (btn) {
+            btn.textContent = _sceneLocked ? 'Вывести' : 'Снять';
+            btn.title = _sceneLocked ? 'Вывести рамки управления камерами на превью' : 'Снять рамки управления камерами с превью';
+            if (isAtelier) {
+                btn.classList.toggle('is-active', editingActive);
+            } else if (isAqua) {
+                btn.classList.toggle('aqua-btn-blue', editingActive);
+                btn.classList.toggle('aqua-btn-graphite', !editingActive);
+            } else {
+                btn.classList.toggle('bg-rose-600', editingActive);
+                btn.classList.toggle('text-white', editingActive);
+                btn.classList.toggle('bg-white/10', !editingActive);
+                btn.classList.toggle('text-zinc-200', !editingActive);
+            }
+        }
+        if (qBtn) {
+            qBtn.title = _sceneLocked ? 'Включить перемещение и изменение размера кадра на превью' : 'Зафиксировать положение и размер кадра';
+            qBtn.setAttribute('aria-pressed', String(editingActive));
+            if (isAtelier) {
+                qBtn.classList.toggle('is-active', editingActive);
+            } else if (isAqua) {
+                qBtn.classList.toggle('aqua-btn-blue', editingActive);
+                qBtn.classList.toggle('aqua-btn-graphite', !editingActive);
+            } else {
+                qBtn.classList.toggle('bg-rose-500/20', editingActive);
+                qBtn.classList.toggle('text-rose-300', editingActive);
+                qBtn.classList.toggle('border-rose-500/40', editingActive);
+                qBtn.classList.toggle('bg-white/5', !editingActive);
+                qBtn.classList.toggle('text-zinc-300', !editingActive);
+                qBtn.classList.toggle('border-transparent', !editingActive);
+            }
+        }
     }
 
     function toggleSceneLock() {
@@ -967,6 +1160,18 @@
         _isDraggingLayer = false;
         updateSceneLockButtonUi();
         syncInteractivePreviewOverlay();
+        if (!_sceneLocked) {
+            fetch('/api/extra_cameras')
+                .then(function (r) { return r.json(); })
+                .then(function (d) { if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers, d.main_transform, d.primary_streaming, d.watermark); })
+                .catch(function () {});
+        }
+        const msg = _sceneLocked ? 'Рамки сняты' : 'Рамки выведены';
+        if (typeof showToast === 'function') {
+            showToast(msg, _sceneLocked ? 'info' : 'active');
+        } else if (typeof showAquaToast === 'function') {
+            showAquaToast(msg);
+        }
     }
 
     function getRenderedVideoRect(img) {
@@ -996,10 +1201,11 @@
         };
     }
 
-    function syncInteractivePreviewOverlay(layers, mainTransform, primaryStreaming) {
+    function syncInteractivePreviewOverlay(layers, mainTransform, primaryStreaming, watermark) {
         if (Array.isArray(layers)) _extraLayersCache = layers;
         if (mainTransform && typeof mainTransform === 'object') _mainTransformCache = mainTransform;
         if (typeof primaryStreaming === 'boolean') _primaryStreamingCache = primaryStreaming;
+        if (watermark && typeof watermark === 'object') _watermarkCache = watermark;
         if (_isDraggingLayer || _isHoveringLayer) return;
 
         const img = document.getElementById('videoStream');
@@ -1009,9 +1215,16 @@
         let overlay = document.getElementById('extraCamInteractiveOverlay');
         const visibleLayers = _extraLayersCache.filter(function (l) { return l && l.visible; });
 
-        if (img.classList.contains('hidden') || _sceneLocked) {
-            if (overlay) overlay.innerHTML = '';
-            return;
+        if (img.classList.contains('hidden')) {
+            if (visibleLayers.length > 0) {
+                img.src = BASE_URL + '/stream?t=' + Date.now();
+                img.classList.remove('hidden');
+                const ph = document.getElementById('videoPlaceholder');
+                if (ph) ph.classList.add('hidden');
+            } else {
+                if (overlay) overlay.innerHTML = '';
+                return;
+            }
         }
 
         const vr = getRenderedVideoRect(img);
@@ -1029,6 +1242,34 @@
         overlay.style.height = vr.height + 'px';
         overlay.innerHTML = '';
 
+        if (_sceneLocked) {
+            if (_primaryStreamingCache && _mainTransformCache && _mainTransformCache.custom) {
+                const pill = document.createElement('div');
+                pill.style.cssText = 'position:absolute;top:10px;right:10px;z-index:5;pointer-events:auto;display:flex;align-items:center;gap:6px;padding:4px 8px;border-radius:8px;background:rgba(15,23,42,0.82);border:1px solid rgba(255,255,255,0.16);box-shadow:0 4px 12px rgba(0,0,0,0.35);';
+                const editBtn = document.createElement('button');
+                editBtn.type = 'button';
+                editBtn.textContent = 'Изменить размер';
+                editBtn.style.cssText = 'background:#1D4ED8;color:#fff;border:none;border-radius:6px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;';
+                editBtn.onclick = function (ev) { ev.stopPropagation(); toggleSceneLock(); };
+                const resetBtn = document.createElement('button');
+                resetBtn.type = 'button';
+                resetBtn.textContent = 'Во весь экран';
+                resetBtn.style.cssText = 'background:rgba(255,255,255,0.14);color:#fff;border:none;border-radius:6px;padding:4px 8px;font-size:11px;font-weight:600;cursor:pointer;';
+                resetBtn.onclick = async function (ev) {
+                    ev.stopPropagation();
+                    const res = await fetch('/api/main_transform?reset=true', { method: 'POST' });
+                    try {
+                        const d = await res.json();
+                        if (d && d.main_transform) syncInteractivePreviewOverlay(null, d.main_transform);
+                    } catch (_) {}
+                };
+                pill.appendChild(editBtn);
+                pill.appendChild(resetBtn);
+                overlay.appendChild(pill);
+            }
+            return;
+        }
+
         // 0. Интерактивная рамка ОСНОВНОГО видеопотока (только если основной телефон активен, z-index: 1)
         if (_primaryStreamingCache) (function renderMainBox() {
             const mt = _mainTransformCache || { custom: false, x: 0, y: 0, w: 1, h: 1 };
@@ -1038,14 +1279,16 @@
             const mh = Math.max(48, (typeof mt.h === 'number' && mt.h > 0.04 ? mt.h : 1) * vr.height);
 
             const mBox = document.createElement('div');
-            mBox.style.cssText = 'position:absolute;z-index:1;pointer-events:auto;cursor:grab;box-sizing:border-box;border:1.5px dashed transparent;border-radius:4px;transition:border-color 140ms ease;user-select:none;touch-action:none;';
+            mBox.style.cssText = 'position:absolute;z-index:1;pointer-events:auto;cursor:grab;box-sizing:border-box;border:1.5px dashed rgba(56,189,248,0.65);border-radius:4px;transition:border-color 140ms ease;user-select:none;touch-action:none;';
             mBox.style.left = mx + 'px';
             mBox.style.top = my + 'px';
             mBox.style.width = mw + 'px';
             mBox.style.height = mh + 'px';
 
             const mTag = document.createElement('div');
-            mTag.style.cssText = 'position:absolute;top:6px;left:6px;padding:2px 7px;border-radius:6px;background:rgba(14,165,233,0.82);color:#fff;font-size:10px;font-weight:600;opacity:0;transition:opacity 140ms ease;pointer-events:auto;display:flex;align-items:center;gap:6px;';
+            const tagTop = my >= 28 ? '-26px' : '6px';
+            const tagLeft = my >= 28 ? '0' : '6px';
+            mTag.style.cssText = 'position:absolute;top:' + tagTop + ';left:' + tagLeft + ';padding:2px 7px;border-radius:6px;background:rgba(14,165,233,0.86);color:#fff;font-size:10px;font-weight:600;opacity:0.95;transition:opacity 140ms ease;pointer-events:none;white-space:nowrap;display:flex;align-items:center;gap:6px;';
             const mLbl = document.createElement('span');
             mLbl.textContent = '✥ Основная камера';
             mTag.appendChild(mLbl);
@@ -1055,7 +1298,7 @@
                 rstBtn.type = 'button';
                 rstBtn.textContent = '↺ Сброс';
                 rstBtn.title = 'Вернуть основную камеру на весь экран';
-                rstBtn.style.cssText = 'background:rgba(0,0,0,0.45);color:#fff;border:none;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;';
+                rstBtn.style.cssText = 'background:rgba(0,0,0,0.45);color:#fff;border:none;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;pointer-events:auto;';
                 rstBtn.onpointerdown = function (ev) { ev.stopPropagation(); };
                 rstBtn.onclick = async function (ev) {
                     ev.stopPropagation();
@@ -1072,20 +1315,20 @@
             const mHandle = document.createElement('div');
             mHandle.title = 'Изменить размер основной камеры';
             mHandle.textContent = '⤡';
-            mHandle.style.cssText = 'position:absolute;right:3px;bottom:3px;width:18px;height:18px;border-radius:5px;background:rgba(14,165,233,0.92);color:#fff;font-size:11px;line-height:18px;text-align:center;border:1.5px solid #fff;cursor:nwse-resize;opacity:0;transition:opacity 140ms ease;box-shadow:0 1px 4px rgba(0,0,0,0.6);';
+            mHandle.style.cssText = 'position:absolute;right:4px;bottom:4px;width:20px;height:20px;border-radius:5px;background:rgba(14,165,233,0.92);color:#fff;font-size:12px;line-height:20px;text-align:center;border:1.5px solid #fff;cursor:nwse-resize;opacity:0.95;transition:opacity 140ms ease;box-shadow:0 1px 4px rgba(0,0,0,0.6);z-index:3;';
 
             mBox.onmouseenter = function () {
                 _isHoveringLayer = true;
-                mBox.style.borderColor = 'rgba(56,189,248,0.85)';
+                mBox.style.borderColor = 'rgba(56,189,248,1)';
                 mTag.style.opacity = '1';
                 mHandle.style.opacity = '1';
             };
             mBox.onmouseleave = function () {
                 if (!_isDraggingLayer) {
                     _isHoveringLayer = false;
-                    mBox.style.borderColor = 'transparent';
-                    mTag.style.opacity = '0';
-                    mHandle.style.opacity = '0';
+                    mBox.style.borderColor = 'rgba(56,189,248,0.65)';
+                    mTag.style.opacity = '0.9';
+                    mHandle.style.opacity = '0.95';
                 }
             };
 
@@ -1102,7 +1345,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 _isDraggingLayer = true;
-                mBox.setPointerCapture(e.pointerId);
+                try { mBox.setPointerCapture(e.pointerId); } catch (_) {}
                 mBox.style.cursor = 'grabbing';
                 mBox.style.borderColor = '#38bdf8';
 
@@ -1124,10 +1367,11 @@
                         sendMainRect(nl, nt, boxW, boxH);
                     }
                 };
-                mBox.onpointerup = function (ev) {
-                    mBox.releasePointerCapture(ev.pointerId);
+                const finishDrag = function (ev) {
+                    try { mBox.releasePointerCapture(ev.pointerId); } catch (_) {}
                     mBox.onpointermove = null;
                     mBox.onpointerup = null;
+                    mBox.onpointercancel = null;
                     mBox.style.cursor = 'grab';
                     _isDraggingLayer = false;
                     _isHoveringLayer = false;
@@ -1136,6 +1380,8 @@
                     _mainTransformCache = { custom: true, x: fl / vr.width, y: ft / vr.height, w: boxW / vr.width, h: boxH / vr.height };
                     sendMainRect(fl, ft, boxW, boxH);
                 };
+                mBox.onpointerup = finishDrag;
+                mBox.onpointercancel = finishDrag;
             };
 
             const attachMainResize = function (el, dir) {
@@ -1144,7 +1390,7 @@
                     e.preventDefault();
                     e.stopPropagation();
                     _isDraggingLayer = true;
-                    el.setPointerCapture(e.pointerId);
+                    try { el.setPointerCapture(e.pointerId); } catch (_) {}
                     mBox.style.borderColor = '#38bdf8';
                     mTag.style.opacity = '1';
                     mHandle.style.opacity = '1';
@@ -1183,10 +1429,11 @@
                             sendMainRect(nl, nt, nw, nh);
                         }
                     };
-                    el.onpointerup = function (ev) {
-                        el.releasePointerCapture(ev.pointerId);
+                    const finishResize = function (ev) {
+                        try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
                         el.onpointermove = null;
                         el.onpointerup = null;
+                        el.onpointercancel = null;
                         _isDraggingLayer = false;
                         _isHoveringLayer = false;
                         const fl = parseFloat(mBox.style.left) || 0;
@@ -1196,17 +1443,19 @@
                         _mainTransformCache = { custom: true, x: fl / vr.width, y: ft / vr.height, w: fw / vr.width, h: fh / vr.height };
                         sendMainRect(fl, ft, fw, fh);
                     };
+                    el.onpointerup = finishResize;
+                    el.onpointercancel = finishResize;
                 };
             };
 
             const mEdges = [
-                { dir: 'n',  css: 'position:absolute;top:-4px;left:12px;right:12px;height:10px;cursor:ns-resize;' },
-                { dir: 's',  css: 'position:absolute;bottom:-4px;left:12px;right:22px;height:10px;cursor:ns-resize;' },
-                { dir: 'w',  css: 'position:absolute;left:-4px;top:12px;bottom:12px;width:10px;cursor:ew-resize;' },
-                { dir: 'e',  css: 'position:absolute;right:-4px;top:12px;bottom:22px;width:10px;cursor:ew-resize;' },
-                { dir: 'nw', css: 'position:absolute;left:-4px;top:-4px;width:14px;height:14px;cursor:nwse-resize;' },
-                { dir: 'ne', css: 'position:absolute;right:-4px;top:-4px;width:14px;height:14px;cursor:nesw-resize;' },
-                { dir: 'sw', css: 'position:absolute;left:-4px;bottom:-4px;width:14px;height:14px;cursor:nesw-resize;' }
+                { dir: 'n',  css: 'position:absolute;top:0;left:16px;right:16px;height:10px;cursor:ns-resize;' },
+                { dir: 's',  css: 'position:absolute;bottom:0;left:16px;right:26px;height:10px;cursor:ns-resize;' },
+                { dir: 'w',  css: 'position:absolute;left:0;top:16px;bottom:16px;width:10px;cursor:ew-resize;' },
+                { dir: 'e',  css: 'position:absolute;right:0;top:16px;bottom:26px;width:10px;cursor:ew-resize;' },
+                { dir: 'nw', css: 'position:absolute;left:0;top:0;width:16px;height:16px;cursor:nwse-resize;' },
+                { dir: 'ne', css: 'position:absolute;right:0;top:0;width:16px;height:16px;cursor:nesw-resize;' },
+                { dir: 'sw', css: 'position:absolute;left:0;bottom:0;width:16px;height:16px;cursor:nesw-resize;' }
             ];
             for (const sp of mEdges) {
                 const eEl = document.createElement('div');
@@ -1284,7 +1533,7 @@
                 e.preventDefault();
                 e.stopPropagation();
                 _isDraggingLayer = true;
-                box.setPointerCapture(e.pointerId);
+                try { box.setPointerCapture(e.pointerId); } catch (_) {}
                 box.style.cursor = 'grabbing';
                 box.style.border = '2px solid #10b981';
 
@@ -1313,10 +1562,11 @@
                     }
                 };
 
-                box.onpointerup = function (ev) {
-                    box.releasePointerCapture(ev.pointerId);
+                const finishBoxDrag = function (ev) {
+                    try { box.releasePointerCapture(ev.pointerId); } catch (_) {}
                     box.onpointermove = null;
                     box.onpointerup = null;
+                    box.onpointercancel = null;
                     box.style.cursor = 'grab';
                     _isDraggingLayer = false;
                     _isHoveringLayer = false;
@@ -1326,6 +1576,8 @@
                     layer.y = ft / vr.height;
                     sendPos(layer.x, layer.y);
                 };
+                box.onpointerup = finishBoxDrag;
+                box.onpointercancel = finishBoxDrag;
             };
 
             // Универсальный 8-сторонний ресайз (верх, низ, лево, право + все 4 угла)
@@ -1335,7 +1587,7 @@
                     e.preventDefault();
                     e.stopPropagation();
                     _isDraggingLayer = true;
-                    el.setPointerCapture(e.pointerId);
+                    try { el.setPointerCapture(e.pointerId); } catch (_) {}
                     box.style.border = '2px solid #10b981';
 
                     const startX = e.clientX;
@@ -1393,10 +1645,11 @@
                         }
                     };
 
-                    el.onpointerup = function (ev) {
-                        el.releasePointerCapture(ev.pointerId);
+                    const finishHandleResize = function (ev) {
+                        try { el.releasePointerCapture(ev.pointerId); } catch (_) {}
                         el.onpointermove = null;
                         el.onpointerup = null;
+                        el.onpointercancel = null;
                         _isDraggingLayer = false;
                         _isHoveringLayer = false;
                         const fl = parseFloat(box.style.left) || 0;
@@ -1409,6 +1662,8 @@
                         layer.h = fh / vr.height;
                         sendRect(fl, ft, fw, fh);
                     };
+                    el.onpointerup = finishHandleResize;
+                    el.onpointercancel = finishHandleResize;
                 };
             };
 
@@ -1434,6 +1689,196 @@
             box.appendChild(handle);
             overlay.appendChild(box);
         }
+
+        // Интерактивная рамка ВОДЯНОГО ЗНАКА (z-index: 50, поверх камер)
+        if (_watermarkCache && typeof _watermarkCache.text === 'string' && _watermarkCache.text.length > 0) (function renderWatermarkBox() {
+            const wm = _watermarkCache;
+            let curScale = (typeof wm.scale === 'number' && wm.scale >= 0.5) ? wm.scale : 1.0;
+            const wx = Math.max(0, (typeof wm.x === 'number' ? wm.x : 0.8) * vr.width);
+            const wy = Math.max(0, (typeof wm.y === 'number' ? wm.y : 0.03) * vr.height);
+            const ww = Math.max(36, (typeof wm.w === 'number' && wm.w > 0.005 ? wm.w : 0.14) * vr.width);
+            const wh = Math.max(22, (typeof wm.h === 'number' && wm.h > 0.005 ? wm.h : 0.05) * vr.height);
+
+            const wmBox = document.createElement('div');
+            wmBox.style.cssText = 'position:absolute;z-index:50;pointer-events:auto;cursor:grab;box-sizing:border-box;border:1.5px dashed rgba(245,158,11,0.85);border-radius:4px;transition:border-color 140ms ease,box-shadow 140ms ease;user-select:none;touch-action:none;';
+            wmBox.style.left = Math.min(wx, Math.max(0, vr.width - ww)) + 'px';
+            wmBox.style.top = Math.min(wy, Math.max(0, vr.height - wh)) + 'px';
+            wmBox.style.width = ww + 'px';
+            wmBox.style.height = wh + 'px';
+
+            const wmTag = document.createElement('div');
+            const initTop = parseFloat(wmBox.style.top) || 0;
+            wmTag.style.cssText = 'position:absolute;left:0;padding:2px 7px;border-radius:6px;background:rgba(217,119,6,0.92);color:#fff;font-size:10px;font-weight:600;opacity:0.95;transition:opacity 140ms ease;pointer-events:none;white-space:nowrap;display:flex;align-items:center;gap:6px;';
+            wmTag.style.top = (initTop >= 28 ? -26 : (wh + 4)) + 'px';
+
+            const wmLbl = document.createElement('span');
+            wmLbl.textContent = '✥ Водяной знак' + (Math.abs(curScale - 1.0) > 0.02 ? ' · ' + Math.round(curScale * 100) + '%' : '');
+            wmTag.appendChild(wmLbl);
+
+            if (wm.custom) {
+                const rstWmBtn = document.createElement('button');
+                rstWmBtn.type = 'button';
+                rstWmBtn.textContent = '↺ Сброс';
+                rstWmBtn.title = 'Вернуть водяной знак в угол по умолчанию';
+                rstWmBtn.style.cssText = 'background:rgba(0,0,0,0.45);color:#fff;border:none;border-radius:4px;padding:1px 5px;font-size:10px;cursor:pointer;pointer-events:auto;';
+                rstWmBtn.onpointerdown = function (ev) { ev.stopPropagation(); };
+                rstWmBtn.onclick = async function (ev) {
+                    ev.stopPropagation();
+                    _isHoveringLayer = false;
+                    await updateOverlay({ reset_wm: true });
+                };
+                wmTag.appendChild(rstWmBtn);
+            }
+
+            const wmHandle = document.createElement('div');
+            wmHandle.title = 'Потяните для изменения размера водяного знака';
+            wmHandle.textContent = '⤡';
+            wmHandle.style.cssText = 'position:absolute;right:-6px;bottom:-6px;width:18px;height:18px;border-radius:5px;background:rgba(217,119,6,0.95);color:#fff;font-size:11px;line-height:18px;text-align:center;border:1.5px solid #fff;cursor:nwse-resize;opacity:0.95;transition:transform 120ms ease;box-shadow:0 1px 4px rgba(0,0,0,0.6);z-index:2;';
+
+            wmBox.onmouseenter = function () {
+                _isHoveringLayer = true;
+                wmBox.style.border = '2px solid #f59e0b';
+                wmBox.style.boxShadow = '0 0 0 1px rgba(245,158,11,0.35)';
+                wmTag.style.opacity = '1';
+                wmHandle.style.transform = 'scale(1.1)';
+            };
+            wmBox.onmouseleave = function () {
+                if (!_isDraggingLayer) {
+                    _isHoveringLayer = false;
+                    wmBox.style.border = '1.5px dashed rgba(245,158,11,0.85)';
+                    wmBox.style.boxShadow = 'none';
+                    wmTag.style.opacity = '0.95';
+                    wmHandle.style.transform = 'scale(1)';
+                }
+            };
+
+            const sendWmTransform = function (l, t, scale, commit) {
+                const q = [
+                    'wm_x=' + Math.max(0, l / vr.width).toFixed(4),
+                    'wm_y=' + Math.max(0, t / vr.height).toFixed(4),
+                    'wm_scale=' + Math.max(0.5, Math.min(3.0, scale)).toFixed(4),
+                    'commit=' + (commit ? '1' : '0')
+                ];
+                return fetch('/api/overlay?' + q.join('&'), { method: 'POST' })
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (commit && d && d.watermark) {
+                            _watermarkCache = d.watermark;
+                            syncInteractivePreviewOverlay();
+                        }
+                    })
+                    .catch(function () {});
+            };
+
+            wmBox.onpointerdown = function (e) {
+                if (e.target === wmHandle || (e.target && e.target.tagName === 'BUTTON')) return;
+                e.stopPropagation();
+                e.preventDefault();
+                _isDraggingLayer = true;
+                wmBox.style.cursor = 'grabbing';
+                try { wmBox.setPointerCapture(e.pointerId); } catch (_) {}
+
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const initL = parseFloat(wmBox.style.left) || 0;
+                const initT = parseFloat(wmBox.style.top) || 0;
+                const curW = parseFloat(wmBox.style.width) || ww;
+                const curH = parseFloat(wmBox.style.height) || wh;
+                let lastSend = 0;
+
+                wmBox.onpointermove = function (ev) {
+                    const nl = Math.max(0, Math.min(vr.width - curW, initL + (ev.clientX - startX)));
+                    const nt = Math.max(0, Math.min(vr.height - curH, initT + (ev.clientY - startY)));
+                    wmBox.style.left = nl + 'px';
+                    wmBox.style.top = nt + 'px';
+                    wmTag.style.top = (nt >= 28 ? -26 : (curH + 4)) + 'px';
+                    const now = Date.now();
+                    if (now - lastSend >= 40) {
+                        lastSend = now;
+                        sendWmTransform(nl, nt, curScale, false);
+                    }
+                };
+                const finishWmDrag = function (ev) {
+                    try { wmBox.releasePointerCapture(ev.pointerId); } catch (_) {}
+                    wmBox.onpointermove = null;
+                    wmBox.onpointerup = null;
+                    wmBox.onpointercancel = null;
+                    wmBox.style.cursor = 'grab';
+                    _isDraggingLayer = false;
+                    _isHoveringLayer = false;
+                    const fl = parseFloat(wmBox.style.left) || 0;
+                    const ft = parseFloat(wmBox.style.top) || 0;
+                    _watermarkCache = Object.assign({}, wm, {
+                        custom: true,
+                        x: fl / vr.width,
+                        y: ft / vr.height,
+                        scale: curScale
+                    });
+                    sendWmTransform(fl, ft, curScale, true);
+                };
+                wmBox.onpointerup = finishWmDrag;
+                wmBox.onpointercancel = finishWmDrag;
+            };
+
+            wmHandle.onpointerdown = function (e) {
+                e.stopPropagation();
+                e.preventDefault();
+                _isDraggingLayer = true;
+                try { wmHandle.setPointerCapture(e.pointerId); } catch (_) {}
+
+                const startX = e.clientX;
+                const startY = e.clientY;
+                const initL = parseFloat(wmBox.style.left) || 0;
+                const initT = parseFloat(wmBox.style.top) || 0;
+                const initW = parseFloat(wmBox.style.width) || ww;
+                const initH = parseFloat(wmBox.style.height) || wh;
+                const initScale = curScale;
+                const denom = (initW * initW + initH * initH) || 1;
+                let nextScale = initScale;
+                let lastSend = 0;
+
+                wmHandle.onpointermove = function (ev) {
+                    const dx = ev.clientX - startX;
+                    const dy = ev.clientY - startY;
+                    const proj = ((initW + dx) * initW + (initH + dy) * initH) / denom;
+                    nextScale = Math.max(0.5, Math.min(3.0, initScale * proj));
+                    const ratio = nextScale / initScale;
+                    const nw = Math.max(24, Math.min(vr.width - initL, initW * ratio));
+                    const nh = Math.max(16, Math.min(vr.height - initT, initH * ratio));
+                    wmBox.style.width = nw + 'px';
+                    wmBox.style.height = nh + 'px';
+                    wmTag.style.top = (initT >= 28 ? -26 : (nh + 4)) + 'px';
+                    wmLbl.textContent = '✥ Водяной знак · ' + Math.round(nextScale * 100) + '%';
+                    const now = Date.now();
+                    if (now - lastSend >= 50) {
+                        lastSend = now;
+                        sendWmTransform(initL, initT, nextScale, false);
+                    }
+                };
+                const finishWmResize = function (ev) {
+                    try { wmHandle.releasePointerCapture(ev.pointerId); } catch (_) {}
+                    wmHandle.onpointermove = null;
+                    wmHandle.onpointerup = null;
+                    wmHandle.onpointercancel = null;
+                    _isDraggingLayer = false;
+                    _isHoveringLayer = false;
+                    curScale = nextScale;
+                    _watermarkCache = Object.assign({}, wm, {
+                        custom: true,
+                        x: initL / vr.width,
+                        y: initT / vr.height,
+                        scale: nextScale
+                    });
+                    sendWmTransform(initL, initT, nextScale, true);
+                };
+                wmHandle.onpointerup = finishWmResize;
+                wmHandle.onpointercancel = finishWmResize;
+            };
+
+            wmBox.appendChild(wmTag);
+            wmBox.appendChild(wmHandle);
+            overlay.appendChild(wmBox);
+        })();
     }
 
     async function refreshExtraCameras(containerEl, isAqua) {
@@ -1442,7 +1887,7 @@
             const data = await res.json();
             if (data && Array.isArray(data.layers)) {
                 if (containerEl) renderExtraCameraLayers(containerEl, data.layers, isAqua);
-                syncInteractivePreviewOverlay(data.layers, data.main_transform, data.primary_streaming);
+                syncInteractivePreviewOverlay(data.layers, data.main_transform, data.primary_streaming, data.watermark);
             }
         } catch (_) {}
     }
@@ -1504,6 +1949,7 @@
 
     function syncStudioEffectsFromConfig(cfg) {
         if (!cfg || typeof document === 'undefined') return;
+        const isAtelier = !!(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.theme === 'atelier');
         const isAqua = !!document.querySelector('.aqua-btn');
         const chkBlur = document.getElementById('chkBgBlur');
         const rngBlur = document.getElementById('rngBgBlur');
@@ -1516,7 +1962,9 @@
         const btnBorder = document.getElementById('btnOverlayBorder');
         if (btnBorder && typeof cfg.overlay_border === 'boolean') {
             btnBorder.dataset.active = cfg.overlay_border ? '1' : '0';
-            if (isAqua) {
+            if (isAtelier) {
+                btnBorder.classList.toggle('is-active', cfg.overlay_border);
+            } else if (isAqua) {
                 btnBorder.classList.toggle('aqua-btn-blue', cfg.overlay_border);
             } else {
                 btnBorder.classList.toggle('bg-cyan-600', cfg.overlay_border);
@@ -1526,11 +1974,36 @@
         const btnBrb = document.getElementById('btnOverlayBrb');
         if (btnBrb && cfg.reset_brb) {
             btnBrb.dataset.active = '0';
-            btnBrb.classList.remove('bg-rose-600', 'text-white', 'aqua-btn-blue');
+            if (isAtelier) {
+                btnBrb.classList.remove('is-active');
+            } else {
+                btnBrb.classList.remove('bg-rose-600', 'text-white', 'aqua-btn-blue');
+            }
         }
         const inpWm = document.getElementById('inpOverlayWatermark');
         if (inpWm && typeof cfg.overlay_watermark === 'string') {
             inpWm.value = cfg.overlay_watermark;
+            if (!cfg.overlay_watermark) {
+                _watermarkCache = null;
+                syncInteractivePreviewOverlay();
+            } else {
+                _watermarkCache = {
+                    text: cfg.overlay_watermark,
+                    custom: !!cfg.overlay_wm_custom,
+                    x: typeof cfg.overlay_wm_x === 'number' ? cfg.overlay_wm_x : (_watermarkCache ? _watermarkCache.x : 0.8),
+                    y: typeof cfg.overlay_wm_y === 'number' ? cfg.overlay_wm_y : (_watermarkCache ? _watermarkCache.y : 0.03),
+                    w: (_watermarkCache && _watermarkCache.w) ? _watermarkCache.w : 0.14,
+                    h: (_watermarkCache && _watermarkCache.h) ? _watermarkCache.h : 0.05,
+                    scale: typeof cfg.overlay_wm_scale === 'number' ? cfg.overlay_wm_scale : 1.0
+                };
+                fetch('/api/extra_cameras')
+                    .then(function (r) { return r.json(); })
+                    .then(function (d) {
+                        if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers, d.main_transform, d.primary_streaming, d.watermark);
+                    })
+                    .catch(function () {});
+            }
+            updateWatermarkToggleButtonUi(cfg.overlay_watermark);
         }
     }
 
@@ -1554,6 +2027,8 @@
         closeQrPairModal: closeQrPairModal,
         updateBgBlur: updateBgBlur,
         updateOverlay: updateOverlay,
+        toggleWatermarkOverlay: toggleWatermarkOverlay,
+        updateWatermarkToggleButtonUi: updateWatermarkToggleButtonUi,
         loadPipDevices: loadPipDevices,
         updatePipMode: updatePipMode,
         loadExtraCameraSources: loadExtraCameraSources,
@@ -1563,13 +2038,14 @@
         addExtraPhoneByIp: addExtraPhoneByIp,
         toggleSceneLock: toggleSceneLock,
         syncStudioEffectsFromConfig: syncStudioEffectsFromConfig,
+        syncInteractivePreviewOverlay: syncInteractivePreviewOverlay,
         safeAnime: safeAnime
     };
 
     if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
         document.addEventListener('DOMContentLoaded', function () {
             updateSceneLockButtonUi();
-            fetch('/api/config')
+            fetch('/api/get_config')
                 .then(function (r) { return r.json(); })
                 .then(function (cfg) { syncStudioEffectsFromConfig(cfg); })
                 .catch(function () {});
@@ -1591,7 +2067,7 @@
                     if (!_isDraggingLayer && !_isHoveringLayer) {
                         fetch('/api/extra_cameras')
                             .then(function (r) { return r.json(); })
-                            .then(function (d) { if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers, d.main_transform, d.primary_streaming); })
+                            .then(function (d) { if (d && Array.isArray(d.layers)) syncInteractivePreviewOverlay(d.layers, d.main_transform, d.primary_streaming, d.watermark); })
                             .catch(function () {});
                     }
                 }, 1500);

@@ -145,6 +145,17 @@ static void testMuxAndSharedMemInvariants() {
     TEST_CHECK(MC_MAGIC_1 == 0x43);
     TEST_CHECK(sizeof(MFVirtualCamHeader) == 64);
     TEST_CHECK(sizeof(MFAudioSharedHeader) == 20);
+
+    // Verify TcpReceiver preserves H.264 codec state across P-frames (flags=0x00) and switches back on HEVC VPS
+    bool streamIsHevc = true;
+    const uint8_t h264Sps[] = { 0x00, 0x00, 0x00, 0x01, 0x67, 0x42, 0x00, 0x1F };
+    const uint8_t h264P[]   = { 0x00, 0x00, 0x00, 0x01, 0x41, 0x9A, 0x01, 0x02 };
+    const uint8_t hevcVps[] = { 0x00, 0x00, 0x00, 0x01, 0x40, 0x01, 0x0C, 0x01 };
+
+    TEST_CHECK(TcpReceiver::resolveStreamCodec(0x01, true, h264Sps, sizeof(h264Sps), streamIsHevc) == false);
+    TEST_CHECK(TcpReceiver::resolveStreamCodec(0x00, false, h264P, sizeof(h264P), streamIsHevc) == false);
+    TEST_CHECK(TcpReceiver::resolveStreamCodec(0x03, true, hevcVps, sizeof(hevcVps), streamIsHevc) == true);
+    TEST_CHECK(TcpReceiver::resolveStreamCodec(0x02, false, hevcVps, sizeof(hevcVps), streamIsHevc) == true);
 }
 
 static void testDShowI420NegotiationAndConversion() {
@@ -634,16 +645,74 @@ static void testMultiCameraLayersMainTransformAndPersistence() {
     TEST_CHECK(!ov.hasActiveLayers());
     TEST_CHECK(!ov.hasMainTransform());
 
+    // 2.5. Watermark transform (move + scale + reset + NV12 pixel placement)
+    {
+        const int wmW = 640, wmH = 360;
+        std::vector<uint8_t> wmCanvas(static_cast<size_t>(wmW) * wmH * 3 / 2, 16);
+        memset(wmCanvas.data() + static_cast<size_t>(wmW) * wmH, 128, static_cast<size_t>(wmW) * wmH / 2);
+
+        ov.setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
+        ov.setWatermarkText("WATERMARK");
+        ov.applyNv12(wmCanvas.data(), wmW, wmH, false);
+        auto wmDef = ov.getWatermarkTransform();
+        TEST_CHECK(!wmDef.custom);
+        TEST_CHECK(wmDef.actualW > 0.0f && wmDef.actualH > 0.0f);
+        TEST_CHECK(wmDef.actualX > 0.5f && wmDef.actualY < 0.2f);
+
+        std::fill(wmCanvas.begin(), wmCanvas.begin() + static_cast<size_t>(wmW) * wmH, 16);
+        ov.setWatermarkTransform(true, 0.10f, 0.75f, 1.8f);
+        ov.applyNv12(wmCanvas.data(), wmW, wmH, false);
+        auto wmMoved = ov.getWatermarkTransform();
+        TEST_CHECK(wmMoved.custom);
+        TEST_CHECK(std::abs(wmMoved.scale - 1.8f) < 0.01f);
+        TEST_CHECK(wmMoved.actualW > wmDef.actualW);
+        TEST_CHECK(wmMoved.actualH > wmDef.actualH);
+        TEST_CHECK(std::abs(wmMoved.actualX - 0.10f) < 0.02f);
+        TEST_CHECK(std::abs(wmMoved.actualY - 0.75f) < 0.02f);
+
+        // Verify bright pixels exist in moved bottom-left region and NOT in old top-right region
+        int brightMoved = 0;
+        int brightOldTopRight = 0;
+        const int xStart = static_cast<int>(wmMoved.actualX * wmW);
+        const int yStart = static_cast<int>(wmMoved.actualY * wmH);
+        const int xEnd = (std::min)(wmW, xStart + static_cast<int>(wmMoved.actualW * wmW) + 4);
+        const int yEnd = (std::min)(wmH, yStart + static_cast<int>(wmMoved.actualH * wmH) + 4);
+        for (int y = yStart; y < yEnd; ++y) {
+            for (int x = xStart; x < xEnd; ++x) {
+                if (wmCanvas[static_cast<size_t>(y) * wmW + x] > 100) brightMoved++;
+            }
+        }
+        for (int y = 0; y < 60; ++y) {
+            for (int x = wmW - 180; x < wmW; ++x) {
+                if (wmCanvas[static_cast<size_t>(y) * wmW + x] > 100) brightOldTopRight++;
+            }
+        }
+        TEST_CHECK(brightMoved > 20);
+        TEST_CHECK(brightOldTopRight == 0);
+
+        ov.setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
+        auto wmReset = ov.getWatermarkTransform();
+        TEST_CHECK(!wmReset.custom && std::abs(wmReset.scale - 1.0f) < 0.01f);
+        ov.setWatermarkText("");
+    }
+
     // 3. ConfigManager serialization includes extra_cameras, main_custom_rect, bg_blur & overlays
     auto& cm = ConfigManager::instance();
     cm.setDiskSaveEnabled(false);
     cm.setBgBlurConfig(true, 7);
     cm.setOverlayConfig(true, "Studio Cam");
+    cm.setWatermarkTransform(true, 0.25f, 0.65f, 1.5f);
     cm.setMainTransform(true, 0.12f, 0.08f, 0.55f, 0.70f);
     cm.setExtraCameras({ { "phone", "192.168.1.192", "Phone 2", true, 2, 30, true, 0.6f, 0.5f, true, 0.25f, 0.35f } });
     std::string serialized = cm.toPublicJson();
     TEST_CHECK(serialized.find("\"bg_blur_enabled\": true") != std::string::npos);
     TEST_CHECK(serialized.find("\"overlay_watermark\": \"Studio Cam\"") != std::string::npos);
+    TEST_CHECK(serialized.find("\"overlay_wm_custom\": true") != std::string::npos);
+    TEST_CHECK(serialized.find("\"overlay_wm_scale\": 1.5") != std::string::npos);
+    TEST_CHECK(ConfigManager::extractBool(serialized, "overlay_wm_custom", false) == true);
+    TEST_CHECK(std::abs(ConfigManager::extractFloat(serialized, "overlay_wm_x", 0.0f) - 0.25f) < 0.01f);
+    TEST_CHECK(std::abs(ConfigManager::extractFloat(serialized, "overlay_wm_y", 0.0f) - 0.65f) < 0.01f);
+    TEST_CHECK(std::abs(ConfigManager::extractFloat(serialized, "overlay_wm_scale", 1.0f) - 1.5f) < 0.01f);
     TEST_CHECK(serialized.find("\"main_custom_rect\": true") != std::string::npos);
     TEST_CHECK(serialized.find("\"extra_cameras\": [") != std::string::npos);
     TEST_CHECK(serialized.find("\"192.168.1.192\"") != std::string::npos);
@@ -653,6 +722,7 @@ static void testMultiCameraLayersMainTransformAndPersistence() {
     cm.setMainTransform(false, 0.0f, 0.0f, 1.0f, 1.0f);
     cm.setBgBlurConfig(false, 4);
     cm.setOverlayConfig(false, "");
+    cm.setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
 }
 
 class MockMediaSample : public IMediaSample {
@@ -878,17 +948,58 @@ static void testDShowHardeningAndWin11Mf() {
         TEST_CHECK(rgb32[2] > rgb32[0]); // high V (200) -> reddish
     }
 
+    const std::string testShmName = "Local\\MFVirtualCam_TestSHM_" + std::to_string(GetCurrentProcessId());
+    const std::string testEvtName = "Local\\MFVirtualCam_TestEVT_" + std::to_string(GetCurrentProcessId());
+
     // 2. Portrait SHM ceiling (720x1280 -> longEdge 1280)
     {
         MfVirtualCamWriter writer;
-        TEST_CHECK(writer.start(720, 1280, 30));
+        TEST_CHECK(writer.start(720, 1280, 30, testShmName.c_str(), testEvtName.c_str()));
         DShowCaptureFilter* f = new DShowCaptureFilter();
         IPin* p = nullptr;
         TEST_CHECK(SUCCEEDED(f->FindPin(L"Capture", &p)));
         auto* dpin = static_cast<DShowPin*>(p);
+        dpin->SetSharedMemNamesForTest(testShmName.c_str(), testEvtName.c_str());
         TEST_CHECK(dpin->GetActiveMaxWidth() == 1280);
         p->Release();
         f->Release();
+        writer.stop();
+    }
+
+    // 2b. Writer self-heals SHM header dimensions/strides if externally corrupted
+    {
+        MfVirtualCamWriter writer;
+        TEST_CHECK(writer.start(1920, 1080, 30, testShmName.c_str(), testEvtName.c_str()));
+
+        HANDLE hMap = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, testShmName.c_str());
+        TEST_CHECK(hMap != nullptr);
+        uint8_t* pBuf = static_cast<uint8_t*>(MapViewOfFile(hMap, FILE_MAP_ALL_ACCESS, 0, 0, 0));
+        TEST_CHECK(pBuf != nullptr);
+        auto* hdr = reinterpret_cast<MFVirtualCamHeader*>(pBuf);
+
+        // Simulate external clobbering to 720x1280
+        hdr->width = 720;
+        hdr->height = 1280;
+        hdr->strideY = 720;
+        hdr->strideUV = 720;
+        hdr->frameSize = 720U * 1280U * 3U / 2U;
+
+        const size_t expectedFrameSize = 1920ULL * 1080ULL * 3 / 2;
+        std::vector<uint8_t> frame1080(expectedFrameSize, 16);
+        memset(frame1080.data() + 1920ULL * 1080ULL, 128, 1920ULL * 1080ULL / 2);
+
+        writer.writeFrameNV12(frame1080.data());
+
+        TEST_CHECK(hdr->magic == 0x4D465643);
+        TEST_CHECK(hdr->width == 1920);
+        TEST_CHECK(hdr->height == 1080);
+        TEST_CHECK(hdr->strideY == 1920);
+        TEST_CHECK(hdr->strideUV == 1920);
+        TEST_CHECK(hdr->frameSize == expectedFrameSize);
+        TEST_CHECK(pBuf[sizeof(MFVirtualCamHeader) + 1920ULL * 1080ULL] == 128);
+
+        UnmapViewOfFile(pBuf);
+        CloseHandle(hMap);
         writer.stop();
     }
 
@@ -898,6 +1009,7 @@ static void testDShowHardeningAndWin11Mf() {
         IPin* pin = nullptr;
         TEST_CHECK(SUCCEEDED(filter->FindPin(L"Capture", &pin)));
         auto* dpin = static_cast<DShowPin*>(pin);
+        dpin->SetSharedMemNamesForTest(testShmName.c_str(), testEvtName.c_str());
         IAMStreamConfig* cfg = nullptr;
         TEST_CHECK(SUCCEEDED(pin->QueryInterface(IID_IAMStreamConfig, reinterpret_cast<void**>(&cfg))));
 

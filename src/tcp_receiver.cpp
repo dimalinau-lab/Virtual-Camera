@@ -108,12 +108,14 @@ bool TcpReceiver::connectToPhone(const std::string& ip, int port, const std::str
     }
 
     m_socket.store(s);
+    m_lastStreamIsHevc = true;
     m_isConnected = true;
     return true;
 }
 
 void TcpReceiver::stop() {
     m_isConnected = false;
+    m_lastStreamIsHevc = true;
     SOCKET s = m_socket.exchange(INVALID_SOCKET);
     if (s != INVALID_SOCKET) {
         shutdown(s, SD_BOTH);
@@ -354,32 +356,10 @@ int TcpReceiver::receiveNalu(std::vector<uint8_t>& outBuffer, int64_t* outPtsUs,
                     memset(outBuffer.data() + plainLen + 4, 0, AV_PADDING);
                 }
 
-                // Надёжное определение HEVC vs H.264 (совместимо со старыми APK, которые не ставят флаг 0x02 на P-кадрах)
+                // Надёжное определение HEVC vs H.264 с сохранением состояния между кадрами (чтобы H.264 P-кадры с flags=0x00 не переключались назад на HEVC)
+                resolveStreamCodec(flags, isCfg, outBuffer.data(), plainLen, m_lastStreamIsHevc);
                 if (outIsHevc) {
-                    if ((flags & 0x02) != 0) {
-                        *outIsHevc = true;
-                    } else if (isCfg && plainLen >= 5) {
-                        const uint8_t* nalBuf = outBuffer.data();
-                        size_t nalOff = (nalBuf[0] == 0 && nalBuf[1] == 0 && nalBuf[2] == 1) ? 3 : 4;
-                        if (nalOff < plainLen) {
-                            uint8_t b0 = nalBuf[nalOff];
-                            uint8_t hevcType = (b0 >> 1) & 0x3F;
-                            uint8_t avcType = b0 & 0x1F;
-                            // HEVC config начинается с VPS(32)/SPS(33)/PPS(34); H.264 config начинается с SPS(7)/PPS(8)
-                            if (hevcType == 32 || hevcType == 33 || hevcType == 34) {
-                                *outIsHevc = true;
-                            } else if ((b0 & 0x80) == 0 && (avcType == 7 || avcType == 8)) {
-                                *outIsHevc = false;
-                            } else {
-                                *outIsHevc = true;
-                            }
-                        } else {
-                            *outIsHevc = true;
-                        }
-                    } else {
-                        // Не переключаем кодек на обычных P-кадрах без флага (остаёмся на текущем HEVC по умолчанию)
-                        *outIsHevc = true;
-                    }
+                    *outIsHevc = m_lastStreamIsHevc;
                 }
 
                 return static_cast<int>(hasAnnexB ? plainLen : (plainLen + 4));

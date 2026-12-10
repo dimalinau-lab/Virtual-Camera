@@ -1,6 +1,6 @@
 # Package Release Script for VirtualCamNative
 param (
-    [string]$Version = "3.3.0",
+    [string]$Version = "3.5.0",
     [switch]$BuildInstaller = $false
 )
 

@@ -216,6 +216,10 @@ public:
     static constexpr int kNumSubtypes = 5;
 
     void SetCapabilityCeilingForTest(int maxWidth) { m_testMaxWidth = maxWidth; }
+    void SetSharedMemNamesForTest(const char* shmName, const char* evtName) {
+        m_shmName = (shmName && *shmName) ? shmName : MF_VCAM_MEM_NAME;
+        m_evtName = (evtName && *evtName) ? evtName : MF_VCAM_EVENT_NAME;
+    }
 
     int GetActiveMaxWidth() const {
         if (m_testMaxWidth > 0) return m_testMaxWidth;
@@ -226,7 +230,7 @@ public:
                 return static_cast<int>(longEdge);
             }
         }
-        HANDLE hMap = OpenFileMappingA(FILE_MAP_READ, FALSE, MF_VCAM_MEM_NAME);
+        HANDLE hMap = OpenFileMappingA(FILE_MAP_READ, FALSE, m_shmName);
         if (hMap) {
             const void* view = MapViewOfFile(hMap, FILE_MAP_READ, 0, 0, sizeof(MFVirtualCamHeader));
             int foundWidth = 0;
@@ -328,6 +332,8 @@ private:
     int m_width = 1280;
     int m_height = 720;
     int m_testMaxWidth = 0;
+    const char* m_shmName = MF_VCAM_MEM_NAME;
+    const char* m_evtName = MF_VCAM_EVENT_NAME;
     bool m_formatExplicitlySet = false;
     GUID m_selectedSubtype = MEDIASUBTYPE_I420_VCAM;
     REFERENCE_TIME m_avgTimePerFrame = 333333;
@@ -1015,7 +1021,7 @@ inline void DShowPin::StartStreaming() {
     m_isWritableView = false;
     m_countedReader = false;
 
-    m_hSharedMem = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, MF_VCAM_MEM_NAME);
+    m_hSharedMem = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, m_shmName);
     if (m_hSharedMem) {
         m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_ALL_ACCESS, 0, 0, 0);
         if (m_pSharedBuffer) {
@@ -1026,7 +1032,7 @@ inline void DShowPin::StartStreaming() {
         }
     }
     if (!m_pSharedBuffer) {
-        m_hSharedMem = OpenFileMappingA(FILE_MAP_READ, FALSE, MF_VCAM_MEM_NAME);
+        m_hSharedMem = OpenFileMappingA(FILE_MAP_READ, FALSE, m_shmName);
         if (m_hSharedMem) {
             m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_READ, 0, 0, 0);
             m_isWritableView = false;
@@ -1037,7 +1043,7 @@ inline void DShowPin::StartStreaming() {
         InterlockedIncrement(reinterpret_cast<volatile LONG*>(&hdr->activeReaders));
         m_countedReader = true;
     }
-    m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, MF_VCAM_EVENT_NAME);
+    m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, m_evtName);
 
     if (m_pAllocator) {
         m_pAllocator->Commit();
@@ -1157,7 +1163,7 @@ inline void DShowPin::StreamingLoop() {
         }
 
         if (!m_pSharedBuffer) {
-            m_hSharedMem = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, MF_VCAM_MEM_NAME);
+            m_hSharedMem = OpenFileMappingA(FILE_MAP_ALL_ACCESS, FALSE, m_shmName);
             if (m_hSharedMem) {
                 m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_ALL_ACCESS, 0, 0, 0);
                 if (m_pSharedBuffer) {
@@ -1168,7 +1174,7 @@ inline void DShowPin::StreamingLoop() {
                 }
             }
             if (!m_pSharedBuffer) {
-                m_hSharedMem = OpenFileMappingA(FILE_MAP_READ, FALSE, MF_VCAM_MEM_NAME);
+                m_hSharedMem = OpenFileMappingA(FILE_MAP_READ, FALSE, m_shmName);
                 if (m_hSharedMem) {
                     m_pSharedBuffer = (uint8_t*)MapViewOfFile(m_hSharedMem, FILE_MAP_READ, 0, 0, 0);
                     m_isWritableView = false;
@@ -1181,7 +1187,7 @@ inline void DShowPin::StreamingLoop() {
             }
         }
         if (!m_hFrameEvent) {
-            m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, MF_VCAM_EVENT_NAME);
+            m_hFrameEvent = OpenEventA(SYNCHRONIZE, FALSE, m_evtName);
         }
 
         if (m_hFrameEvent) {

@@ -3,6 +3,7 @@
 #include <windows.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
@@ -76,6 +77,64 @@ public:
     std::string getWatermarkText() {
         std::lock_guard<std::mutex> lock(m_mtx);
         return m_watermarkText;
+    }
+
+    struct WatermarkTransform {
+        std::string text;
+        bool custom = false;
+        float x = 0.0f;
+        float y = 0.0f;
+        float scale = 1.0f;
+        float actualX = 0.0f;
+        float actualY = 0.0f;
+        float actualW = 0.0f;
+        float actualH = 0.0f;
+    };
+
+    void setWatermarkTransform(bool custom, float x, float y, float scale) {
+        std::lock_guard<std::mutex> lock(m_mtx);
+        if (!custom) {
+            m_wmCustom = false;
+            m_wmX = 0.0f;
+            m_wmY = 0.0f;
+            m_wmScale = 1.0f;
+            if (m_wmRenderedFontPx != 22) {
+                m_watermarkDirty = true;
+            }
+            return;
+        }
+        m_wmCustom = true;
+        m_wmX = (std::clamp)(x, 0.0f, 0.98f);
+        m_wmY = (std::clamp)(y, 0.0f, 0.98f);
+        const float nextScale = (std::clamp)(scale, 0.5f, 3.0f);
+        if (std::fabs(nextScale - m_wmScale) > 0.005f) {
+            m_wmScale = nextScale;
+            m_watermarkDirty = true;
+        }
+    }
+
+    WatermarkTransform getWatermarkTransform() {
+        std::lock_guard<std::mutex> lock(m_mtx);
+        WatermarkTransform out;
+        out.text = m_watermarkText;
+        out.custom = m_wmCustom;
+        out.x = m_wmX;
+        out.y = m_wmY;
+        out.scale = m_wmScale;
+        if (!m_watermarkText.empty()) {
+            if (m_watermarkDirty || m_wmAlpha.empty()) {
+                rebuildWatermarkAlphaLocked();
+            }
+            if (m_wmW > 0 && m_wmH > 0) {
+                int dstX = 0, dstY = 0;
+                computeWatermarkRectLocked(m_lastFrameW, m_lastFrameH, dstX, dstY);
+                out.actualX = m_wmActualX;
+                out.actualY = m_wmActualY;
+                out.actualW = m_wmActualW;
+                out.actualH = m_wmActualH;
+            }
+        }
+        return out;
     }
 
     // --- Дополнительные камеры (многослойный композитинг) ---
@@ -360,16 +419,18 @@ public:
             compositePipNv12(nv12, width, height);
         }
 
-        // 3. Водяной знак (текст в правом нижнем / верхнем углу)
+        // 3. Водяной знак (текст в правом верхнем углу по умолчанию или свободная позиция/масштаб)
         {
             std::lock_guard<std::mutex> lock(m_mtx);
+            m_lastFrameW = width;
+            m_lastFrameH = height;
             if (!m_watermarkText.empty()) {
-                if (m_watermarkDirty) {
+                if (m_watermarkDirty || m_wmAlpha.empty()) {
                     rebuildWatermarkAlphaLocked();
                 }
                 if (m_wmW > 0 && m_wmH > 0 && !m_wmAlpha.empty()) {
-                    const int dstX = (std::max)(16, width - m_wmW - 24);
-                    const int dstY = 20;
+                    int dstX = 0, dstY = 0;
+                    computeWatermarkRectLocked(width, height, dstX, dstY);
                     blendAlphaText(nv12, width, height, dstX, dstY, m_wmAlpha.data(), m_wmW, m_wmH, 235);
                 }
             }
@@ -747,6 +808,24 @@ private:
         blitNv12Rect(dstNv12, dstW, dstH, m_pipBuf.data(), m_pipSrcW, m_pipSrcH, dstX, dstY, pipW, pipH);
     }
 
+    void computeWatermarkRectLocked(int frameW, int frameH, int& dstX, int& dstY) {
+        if (frameW <= 0) frameW = 1280;
+        if (frameH <= 0) frameH = 720;
+        if (!m_wmCustom) {
+            dstX = (std::max)(16, frameW - m_wmW - 24);
+            dstY = 20;
+        } else {
+            const int maxX = (std::max)(0, frameW - m_wmW);
+            const int maxY = (std::max)(0, frameH - m_wmH);
+            dstX = (std::clamp)(static_cast<int>(std::lround(m_wmX * static_cast<float>(frameW))), 0, maxX);
+            dstY = (std::clamp)(static_cast<int>(std::lround(m_wmY * static_cast<float>(frameH))), 0, maxY);
+        }
+        m_wmActualX = static_cast<float>(dstX) / static_cast<float>(frameW);
+        m_wmActualY = static_cast<float>(dstY) / static_cast<float>(frameH);
+        m_wmActualW = static_cast<float>(m_wmW) / static_cast<float>(frameW);
+        m_wmActualH = static_cast<float>(m_wmH) / static_cast<float>(frameH);
+    }
+
     void rebuildWatermarkAlphaLocked() {
         m_watermarkDirty = false;
         m_wmAlpha.clear();
@@ -758,7 +837,9 @@ private:
         if (wlen <= 1) return;
         std::wstring wtext(static_cast<size_t>(wlen - 1), L'\0');
         MultiByteToWideChar(CP_UTF8, 0, m_watermarkText.c_str(), -1, wtext.data(), wlen);
-        renderTextToAlpha(wtext.c_str(), 22, m_wmAlpha, m_wmW, m_wmH);
+        const int fontPx = (std::clamp)(static_cast<int>(std::lround(22.0f * m_wmScale)), 12, 96);
+        m_wmRenderedFontPx = fontPx;
+        renderTextToAlpha(wtext.c_str(), fontPx, m_wmAlpha, m_wmW, m_wmH);
     }
 
     static void renderTextToAlpha(const wchar_t* text, int fontPx, std::vector<uint8_t>& outAlpha, int& outW, int& outH) {
@@ -775,8 +856,8 @@ private:
         HGDIOBJ oldFont = SelectObject(hdc, hFont);
         SIZE sz{};
         GetTextExtentPoint32W(hdc, text, static_cast<int>(wcslen(text)), &sz);
-        int w = (std::clamp)(static_cast<int>(sz.cx) + 16, 16, 640);
-        int h = (std::clamp)(static_cast<int>(sz.cy) + 8, 16, 96);
+        int w = (std::clamp)(static_cast<int>(sz.cx) + 16, 16, 1280);
+        int h = (std::clamp)(static_cast<int>(sz.cy) + 8, 16, 180);
 
         BITMAPINFO bmi{};
         bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
@@ -819,6 +900,11 @@ private:
     bool m_watermarkDirty = false;
     std::vector<uint8_t> m_wmAlpha;
     int m_wmW = 0, m_wmH = 0;
+    bool m_wmCustom = false;
+    float m_wmX = 0.0f, m_wmY = 0.0f, m_wmScale = 1.0f;
+    float m_wmActualX = 0.0f, m_wmActualY = 0.0f, m_wmActualW = 0.0f, m_wmActualH = 0.0f;
+    int m_wmRenderedFontPx = 22;
+    int m_lastFrameW = 1280, m_lastFrameH = 720;
 
     std::mutex m_brbMtx;
     std::vector<uint8_t> m_brbAlpha;

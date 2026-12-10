@@ -216,7 +216,7 @@ void UpdateManager::cleanupPreviousUpdate() {
 
     if (std::filesystem::exists(appDir / "index.html", ec) || std::filesystem::exists(appDir / "index3.html", ec) || std::filesystem::exists(appDir / "translations.js", ec)) {
         std::filesystem::create_directories(webDir, ec);
-        for (const char* name : { "index.html", "index2.html", "index3.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js" }) {
+        for (const char* name : { "index.html", "index2.html", "index3.html", "index4.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js" }) {
             std::filesystem::path src = appDir / name;
             if (std::filesystem::exists(src, ec)) {
                 std::error_code moveEc;
@@ -227,7 +227,7 @@ void UpdateManager::cleanupPreviousUpdate() {
     }
 
     if (std::filesystem::exists(appDir / "web", ec)) {
-        for (const char* name : { "index.html", "index2.html", "index3.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js" }) {
+        for (const char* name : { "index.html", "index2.html", "index3.html", "index4.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js" }) {
             std::filesystem::remove(appDir / name, ec);
         }
     }
@@ -982,7 +982,7 @@ bool UpdateManager::crackHttpsUrl(const std::wstring& url, std::wstring& outHost
 bool UpdateManager::fetchHttpsJson(const std::wstring& host, const std::wstring& path, std::string& outBody) {
     if (!isAllowedGitHubHost(host)) return false;
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.5.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1007,7 +1007,7 @@ bool UpdateManager::fetchHttpsJson(const std::wstring& host, const std::wstring&
     DWORD redirectPolicy = WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP;
     WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &redirectPolicy, sizeof(redirectPolicy));
 
-    LPCWSTR headers = L"User-Agent: VirtualCamNative-Updater/3.3.0\r\nAccept: application/vnd.github+json\r\n";
+    LPCWSTR headers = L"User-Agent: VirtualCamNative-Updater/3.5.0\r\nAccept: application/vnd.github+json\r\n";
     BOOL bResults = WinHttpSendRequest(hRequest, headers, (DWORD)-1L,
                                        WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
 
@@ -1051,7 +1051,7 @@ bool UpdateManager::fetchHttpsText(const std::string& url, std::string& outBody)
     INTERNET_PORT curPort = INTERNET_DEFAULT_HTTPS_PORT;
     if (!crackHttpsUrl(currentUrl, curHost, curPath, curPort)) return false;
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.5.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1077,7 +1077,7 @@ bool UpdateManager::fetchHttpsText(const std::string& url, std::string& outBody)
         }
         DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
-        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.3.0\r\n", (DWORD)-1L,
+        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.5.0\r\n", (DWORD)-1L,
                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (bOk) bOk = WinHttpReceiveResponse(hRequest, NULL);
         if (!bOk) {
@@ -1143,7 +1143,7 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         targetFilePath = (stagingRoot / L"VirtualCam_Update.exe").wstring();
     }
 
-    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.3.0 (Windows NT)",
+    HINTERNET hSession = WinHttpOpen(L"VirtualCamNative-Updater/3.5.0 (Windows NT)",
                                      WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                      WINHTTP_NO_PROXY_NAME,
                                      WINHTTP_NO_PROXY_BYPASS, 0);
@@ -1181,7 +1181,7 @@ void UpdateManager::performDownload(const std::string& url, const std::string& e
         DWORD noRedirect = WINHTTP_OPTION_REDIRECT_POLICY_NEVER;
         WinHttpSetOption(hRequest, WINHTTP_OPTION_REDIRECT_POLICY, &noRedirect, sizeof(noRedirect));
 
-        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.3.0\r\nAccept: application/octet-stream\r\n", (DWORD)-1L,
+        BOOL bOk = WinHttpSendRequest(hRequest, L"User-Agent: VirtualCamNative-Updater/3.5.0\r\nAccept: application/octet-stream\r\n", (DWORD)-1L,
                                       WINHTTP_NO_REQUEST_DATA, 0, 0, 0);
         if (bOk) bOk = WinHttpReceiveResponse(hRequest, NULL);
         if (!bOk) {

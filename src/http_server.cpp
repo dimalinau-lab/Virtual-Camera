@@ -91,6 +91,29 @@ static inline httplib::Headers makePhoneAuthHeaders(const std::string& phoneHost
     return hdrs;
 }
 
+static inline std::pair<bool, std::string> sendPhoneZoomRatio(float ratioVal) {
+    if (!std::isfinite(ratioVal)) ratioVal = 1.0f;
+    const float clamped = (std::clamp)(ratioVal, 0.5f, 100.0f);
+    std::ostringstream ratioFmt;
+    ratioFmt << clamped;
+    const std::string safeRatio = ratioFmt.str();
+
+    if (!g_isStreamActive.load()) {
+        return { true, "{\"status\":\"ok\",\"zoom\":" + safeRatio + "}" };
+    }
+    std::string phoneHost = getPhoneHost();
+    httplib::Client cli("http://" + phoneHost + ":8080");
+    cli.set_connection_timeout(1, 500000);
+    cli.set_read_timeout(1, 500000);
+
+    std::string body = "{\"action\":\"set_zoom\",\"ratio\":" + safeRatio + "}";
+    auto pRes = cli.Post("/api/action", makePhoneAuthHeaders(phoneHost), body, "application/json");
+    if (pRes) {
+        return { true, pRes->body };
+    }
+    return { false, "{\"status\":\"ok\",\"zoom\":" + safeRatio + "}" };
+}
+
 static inline void updateLiveStatusFromPhoneJson(const std::string& body) {
     if (body.empty()) return;
     if (body.find("\"camera\":\"front\"") != std::string::npos) {
@@ -288,6 +311,7 @@ bool HttpServer::encodeJpeg(const uint8_t* rgbaData, int width, int height, std:
 void HttpServer::updatePreviewFrame(const uint8_t* rgbaData, int width, int height) {
     if (!rgbaData || width <= 0 || height <= 0) return;
     if (m_previewSubscribers.load(std::memory_order_relaxed) <= 0) return;
+    if (g_isFrozen.load(std::memory_order_relaxed) && !g_privacyShield.load(std::memory_order_relaxed)) return;
 
     static auto s_lastPreviewRgbaTime = std::chrono::steady_clock::now();
     auto now = std::chrono::steady_clock::now();
@@ -394,6 +418,7 @@ bool HttpServer::encodeJpegNv12(const uint8_t* nv12Data, int width, int height, 
 void HttpServer::updatePreviewFrameNv12(const uint8_t* nv12Data, int width, int height) {
     if (!nv12Data || width <= 0 || height <= 0) return;
     if (m_previewSubscribers.load(std::memory_order_relaxed) <= 0) return;
+    if (g_isFrozen.load(std::memory_order_relaxed) && !g_privacyShield.load(std::memory_order_relaxed)) return;
 
     static auto s_lastPreviewNv12Time = std::chrono::steady_clock::now();
     auto now = std::chrono::steady_clock::now();
@@ -688,7 +713,7 @@ void HttpServer::serverWorker(int port) {
     };
 
     // Pre-warm static Web UI bundle in RAM before WebView2 finishes booting
-    for (const char* assetName : { "index2.html", "index3.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js", "icon.ico" }) {
+    for (const char* assetName : { "index2.html", "index3.html", "index4.html", "tailwind.min.js", "anime.min.js", "translations.js", "app_core.js", "icon.ico" }) {
         loadStaticAsset(assetName);
     }
 
@@ -724,16 +749,16 @@ void HttpServer::serverWorker(int port) {
     };
 
     svr.Get("/", [binDirPath, serveStaticFile](const httplib::Request& req, httplib::Response& res) {
-        std::string skin = ConfigManager::instance().get().ui_skin;
-        if (skin != "index3.html") skin = "index2.html";
+        std::string skin = ConfigManager::normalizeUiSkin(ConfigManager::instance().get().ui_skin);
         serveStaticFile(skin, "text/html; charset=utf-8")(req, res);
     });
 
     svr.Get("/index.html", [](const httplib::Request&, httplib::Response& res) {
-        res.set_redirect("/index2.html");
+        res.set_redirect("/index4.html");
     });
     svr.Get("/index2.html", serveStaticFile("index2.html", "text/html; charset=utf-8"));
     svr.Get("/index3.html", serveStaticFile("index3.html", "text/html; charset=utf-8"));
+    svr.Get("/index4.html", serveStaticFile("index4.html", "text/html; charset=utf-8"));
     svr.Get("/tailwind.min.js", serveStaticFile("tailwind.min.js", "application/javascript; charset=utf-8"));
     svr.Get("/anime.min.js", serveStaticFile("anime.min.js", "application/javascript; charset=utf-8"));
     svr.Get("/translations.js", serveStaticFile("translations.js", "application/javascript; charset=utf-8"));
@@ -844,6 +869,7 @@ void HttpServer::serverWorker(int port) {
            << ",\"mode\":\"" << g_targetMode << "\""
            << ",\"tally\":" << (g_isTallyActive.load() ? "true" : "false")
            << ",\"frozen\":" << (g_isFrozen.load() ? "true" : "false")
+           << ",\"privacy\":" << (g_privacyShield.load() ? "true" : "false")
            << ",\"pc_mac\":\"" << NetworkHelper::getPrimaryMacAddress() << "\""
            << ",\"pc_ip\":\"" << NetworkHelper::getPrimaryLocalIp() << "\""
            << ",\"win11_vcam_supported\":" << (Win11VirtualCamManager::isSupported() ? "true" : "false")
@@ -1604,18 +1630,19 @@ void HttpServer::serverWorker(int port) {
         FrameOverlayPipCompositor::instance().setBorderEnabled(false);
         FrameOverlayPipCompositor::instance().setBrbMode(false);
         FrameOverlayPipCompositor::instance().setWatermarkText("");
+        FrameOverlayPipCompositor::instance().setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
         GpuBackgroundBlur::instance().setEnabled(false);
         GpuBackgroundBlur::instance().setStrength(4);
         StudioOptics::instance().resetAll();
+        sendPhoneZoomRatio(1.0f);
         res.set_content(ConfigManager::instance().toPublicJson(), "application/json");
     };
     svr.Post("/api/reset_config", handleResetConfig);
 
     // 16c. Навигация скинов интерфейса через C++ хост
     auto handleSkinNavigate = [](const httplib::Request& req, httplib::Response& res) {
-        std::string skin = req.has_param("skin") ? req.get_param_value("skin") : "index2.html";
-        if (skin != "index3.html") skin = "index2.html";
-        int skinId = (skin == "index3.html") ? 3 : 2;
+        std::string skin = ConfigManager::normalizeUiSkin(req.has_param("skin") ? req.get_param_value("skin") : "index4.html");
+        int skinId = (skin == "index4.html") ? 4 : ((skin == "index3.html") ? 3 : 2);
         ConfigManager::instance().updateFromJson("{\"ui_skin\":\"" + skin + "\"}");
         if (g_pWindowInstance && g_pWindowInstance->getHwnd()) {
             PostMessageW(g_pWindowInstance->getHwnd(), WM_APP_NAVIGATE_SKIN, skinId, 0);
@@ -1845,6 +1872,7 @@ void HttpServer::serverWorker(int port) {
     // 21. Studio Optics: Сброс настроек к дефолтным (GET & POST)
     auto handleOpticsReset = [](const httplib::Request&, httplib::Response& res) {
         StudioOptics::instance().resetAll();
+        sendPhoneZoomRatio(1.0f);
         res.set_content("{\"status\":\"ok\"}", "application/json");
     };
     svr.Post("/api/optics/reset", handleOpticsReset);
@@ -1886,27 +1914,9 @@ void HttpServer::serverWorker(int port) {
         } catch (...) {
             ratioVal = 1.0f;
         }
-        ratioVal = (std::clamp)(ratioVal, 0.5f, 100.0f);
-        std::ostringstream ratioFmt;
-        ratioFmt << ratioVal;
-        const std::string safeRatio = ratioFmt.str();
-
-        if (!g_isStreamActive.load()) {
-            res.set_content("{\"status\":\"ok\",\"zoom\":" + safeRatio + "}", "application/json");
-            return;
-        }
-        std::string phoneHost = getPhoneHost();
-        httplib::Client cli("http://" + phoneHost + ":8080");
-        cli.set_connection_timeout(1, 500000);
-        cli.set_read_timeout(1, 500000);
-
-        std::string body = "{\"action\":\"set_zoom\",\"ratio\":" + safeRatio + "}";
-        auto pRes = cli.Post("/api/action", makePhoneAuthHeaders(phoneHost), body, "application/json");
-        if (pRes) {
-            res.set_content(pRes->body, "application/json");
-        } else {
-            res.set_content("{\"status\":\"ok\",\"zoom\":" + safeRatio + "}", "application/json");
-        }
+        auto [ok, body] = sendPhoneZoomRatio(ratioVal);
+        (void)ok;
+        res.set_content(body, "application/json");
     };
     svr.Post("/api/phone/zoom", handlePhoneZoom);
 
@@ -2003,9 +2013,23 @@ void HttpServer::serverWorker(int port) {
         res.set_content(ss.str(), "application/json");
     });
 
+    auto serializeWatermarkTransform = []() -> std::string {
+        auto wm = FrameOverlayPipCompositor::instance().getWatermarkTransform();
+        std::ostringstream ss;
+        ss << "{\"text\":\"" << ConfigManager::escapeJsonString(wm.text)
+           << "\",\"custom\":" << (wm.custom ? "true" : "false")
+           << ",\"x\":" << wm.actualX
+           << ",\"y\":" << wm.actualY
+           << ",\"w\":" << wm.actualW
+           << ",\"h\":" << wm.actualH
+           << ",\"scale\":" << wm.scale << "}";
+        return ss.str();
+    };
+
     // 27.1. Оверлеи в кадре (BRB «Скоро вернусь», рамка вебки, водяной знак)
-    svr.Post("/api/overlay", [](const httplib::Request& req, httplib::Response& res) {
+    svr.Post("/api/overlay", [serializeWatermarkTransform](const httplib::Request& req, httplib::Response& res) {
         auto& ov = FrameOverlayPipCompositor::instance();
+        bool changedBasicOverlay = false;
         if (req.has_param("brb")) {
             std::string v = req.get_param_value("brb");
             ov.setBrbMode(v == "true" || v == "1");
@@ -2013,17 +2037,43 @@ void HttpServer::serverWorker(int port) {
         if (req.has_param("border")) {
             std::string v = req.get_param_value("border");
             ov.setBorderEnabled(v == "true" || v == "1");
+            changedBasicOverlay = true;
         }
         if (req.has_param("text")) {
             ov.setWatermarkText(req.get_param_value("text"));
+            changedBasicOverlay = true;
         } else if (!req.body.empty() && req.body.find("\"text\"") != std::string::npos) {
             ov.setWatermarkText(ConfigManager::extractString(req.body, "text", ""));
+            changedBasicOverlay = true;
         }
-        ConfigManager::instance().setOverlayConfig(ov.isBorderEnabled(), ov.getWatermarkText());
+        if (changedBasicOverlay) {
+            ConfigManager::instance().setOverlayConfig(ov.isBorderEnabled(), ov.getWatermarkText());
+        }
+        if (req.has_param("reset_wm") && (req.get_param_value("reset_wm") == "true" || req.get_param_value("reset_wm") == "1")) {
+            ov.setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
+            ConfigManager::instance().setWatermarkTransform(false, 0.0f, 0.0f, 1.0f);
+        } else if (req.has_param("wm_x") || req.has_param("wm_y") || req.has_param("wm_scale")) {
+            auto cur = ov.getWatermarkTransform();
+            float nx = cur.custom ? cur.x : cur.actualX;
+            float ny = cur.custom ? cur.y : cur.actualY;
+            float nscale = cur.scale;
+            try {
+                if (req.has_param("wm_x")) nx = std::stof(req.get_param_value("wm_x"));
+                if (req.has_param("wm_y")) ny = std::stof(req.get_param_value("wm_y"));
+                if (req.has_param("wm_scale")) nscale = std::stof(req.get_param_value("wm_scale"));
+                ov.setWatermarkTransform(true, nx, ny, nscale);
+                const bool shouldCommit = !req.has_param("commit") || (req.get_param_value("commit") != "0" && req.get_param_value("commit") != "false");
+                if (shouldCommit) {
+                    auto updated = ov.getWatermarkTransform();
+                    ConfigManager::instance().setWatermarkTransform(updated.custom, updated.x, updated.y, updated.scale);
+                }
+            } catch (...) {}
+        }
         std::ostringstream ss;
         ss << "{\"status\":\"ok\",\"brb\":" << (ov.isBrbMode() ? "true" : "false")
            << ",\"border\":" << (ov.isBorderEnabled() ? "true" : "false")
-           << ",\"text\":\"" << ConfigManager::escapeJsonString(ov.getWatermarkText()) << "\"}";
+           << ",\"text\":\"" << ConfigManager::escapeJsonString(ov.getWatermarkText()) << "\""
+           << ",\"watermark\":" << serializeWatermarkTransform() << "}";
         res.set_content(ss.str(), "application/json");
     });
 
@@ -2092,6 +2142,10 @@ void HttpServer::serverWorker(int port) {
         FrameOverlayPipCompositor::instance().setBorderEnabled(cfgSnap.overlay_border);
         if (!cfgSnap.overlay_watermark.empty()) {
             FrameOverlayPipCompositor::instance().setWatermarkText(cfgSnap.overlay_watermark);
+        }
+        if (cfgSnap.overlay_wm_custom) {
+            FrameOverlayPipCompositor::instance().setWatermarkTransform(
+                true, cfgSnap.overlay_wm_x, cfgSnap.overlay_wm_y, cfgSnap.overlay_wm_scale);
         }
         if (cfgSnap.main_custom_rect) {
             FrameOverlayPipCompositor::instance().setMainTransform(
@@ -2231,11 +2285,12 @@ void HttpServer::serverWorker(int port) {
     });
 
     // Текущий список добавленных дополнительных камер + трансформация основного потока
-    svr.Get("/api/extra_cameras", [serializeExtraLayers, serializeMainTransform](const httplib::Request&, httplib::Response& res) {
+    svr.Get("/api/extra_cameras", [serializeExtraLayers, serializeMainTransform, serializeWatermarkTransform](const httplib::Request&, httplib::Response& res) {
         res.set_content("{\"status\":\"ok\",\"primary_streaming\":" +
                         std::string(g_isStreamActive.load() ? "true" : "false") +
                         ",\"layers\":" + serializeExtraLayers() +
-                        ",\"main_transform\":" + serializeMainTransform() + "}", "application/json");
+                        ",\"main_transform\":" + serializeMainTransform() +
+                        ",\"watermark\":" + serializeWatermarkTransform() + "}", "application/json");
     });
 
     // Добавить дополнительную камеру (телефон или камеру ПК)

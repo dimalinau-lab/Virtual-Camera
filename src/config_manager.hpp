@@ -46,7 +46,7 @@ struct AppConfig {
     bool mirror_enabled = false;
     bool flip180 = false;
     std::string lang = "ru";
-    std::string ui_skin = "index2.html";
+    std::string ui_skin = "index4.html";
     std::string last_connection_mode = "wifi";
     std::string phone_resolution = "1080p";
     int phone_fps = 60;
@@ -95,6 +95,10 @@ struct AppConfig {
     int bg_blur_strength = 4;
     bool overlay_border = false;
     std::string overlay_watermark;
+    bool overlay_wm_custom = false;
+    float overlay_wm_x = 0.0f;
+    float overlay_wm_y = 0.0f;
+    float overlay_wm_scale = 1.0f;
     bool main_custom_rect = false;
     float main_x = 0.0f;
     float main_y = 0.0f;
@@ -375,8 +379,7 @@ public:
         m_config.mirror_enabled = extractBool(json, "mirror_enabled", m_config.mirror_enabled);
         m_config.flip180 = extractBool(json, "flip180", m_config.flip180);
         m_config.lang = extractString(json, "lang", m_config.lang);
-        m_config.ui_skin = extractString(json, "ui_skin", m_config.ui_skin);
-        if (m_config.ui_skin != "index3.html") m_config.ui_skin = "index2.html";
+        m_config.ui_skin = normalizeUiSkin(extractString(json, "ui_skin", m_config.ui_skin));
         m_config.last_connection_mode = extractString(json, "last_connection_mode", m_config.last_connection_mode);
         m_config.phone_resolution = extractString(json, "phone_resolution", m_config.phone_resolution);
         m_config.phone_fps = extractInt(json, "phone_fps", m_config.phone_fps);
@@ -430,6 +433,10 @@ public:
         m_config.bg_blur_strength = extractInt(json, "bg_blur_strength", m_config.bg_blur_strength);
         m_config.overlay_border = extractBool(json, "overlay_border", m_config.overlay_border);
         m_config.overlay_watermark = extractString(json, "overlay_watermark", m_config.overlay_watermark);
+        m_config.overlay_wm_custom = extractBool(json, "overlay_wm_custom", m_config.overlay_wm_custom);
+        m_config.overlay_wm_x = (std::clamp)(extractFloat(json, "overlay_wm_x", m_config.overlay_wm_x), 0.0f, 0.98f);
+        m_config.overlay_wm_y = (std::clamp)(extractFloat(json, "overlay_wm_y", m_config.overlay_wm_y), 0.0f, 0.98f);
+        m_config.overlay_wm_scale = (std::clamp)(extractFloat(json, "overlay_wm_scale", m_config.overlay_wm_scale), 0.5f, 3.0f);
         m_config.main_custom_rect = extractBool(json, "main_custom_rect", m_config.main_custom_rect);
         m_config.main_x = extractFloat(json, "main_x", m_config.main_x);
         m_config.main_y = extractFloat(json, "main_y", m_config.main_y);
@@ -499,8 +506,7 @@ public:
         if (hasKey(json, "flip180")) m_config.flip180 = extractBool(json, "flip180", m_config.flip180);
         if (hasKey(json, "lang")) m_config.lang = extractString(json, "lang", m_config.lang);
         if (hasKey(json, "ui_skin")) {
-            m_config.ui_skin = extractString(json, "ui_skin", m_config.ui_skin);
-            if (m_config.ui_skin != "index3.html") m_config.ui_skin = "index2.html";
+            m_config.ui_skin = normalizeUiSkin(extractString(json, "ui_skin", m_config.ui_skin));
         }
         if (hasKey(json, "last_connection_mode")) m_config.last_connection_mode = extractString(json, "last_connection_mode", m_config.last_connection_mode);
         if (hasKey(json, "phone_resolution")) {
@@ -602,10 +608,14 @@ public:
         saveInternal();
     }
 
+    static std::string normalizeUiSkin(const std::string& skin) {
+        if (skin == "index2.html" || skin == "index3.html" || skin == "index4.html") return skin;
+        return "index4.html";
+    }
+
     void resetToDefaults() {
         std::lock_guard<std::mutex> lock(m_mutex);
-        std::string currentSkin = m_config.ui_skin;
-        if (currentSkin != "index3.html") currentSkin = "index2.html";
+        std::string currentSkin = normalizeUiSkin(m_config.ui_skin);
         std::string currentLang = m_config.lang;
         auto currentPaired = m_config.paired_devices;
         m_config = AppConfig{};
@@ -669,6 +679,15 @@ public:
         std::lock_guard<std::mutex> lock(m_mutex);
         m_config.overlay_border = border;
         m_config.overlay_watermark = watermark;
+        saveInternal();
+    }
+
+    void setWatermarkTransform(bool custom, float x, float y, float scale) {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        m_config.overlay_wm_custom = custom;
+        m_config.overlay_wm_x = (std::clamp)(x, 0.0f, 0.98f);
+        m_config.overlay_wm_y = (std::clamp)(y, 0.0f, 0.98f);
+        m_config.overlay_wm_scale = (std::clamp)(scale, 0.5f, 3.0f);
         saveInternal();
     }
 
@@ -877,6 +896,10 @@ private:
            << "  \"bg_blur_strength\": " << c.bg_blur_strength << ",\n"
            << "  \"overlay_border\": " << (c.overlay_border ? "true" : "false") << ",\n"
            << "  \"overlay_watermark\": \"" << escapeJsonString(c.overlay_watermark) << "\",\n"
+           << "  \"overlay_wm_custom\": " << (c.overlay_wm_custom ? "true" : "false") << ",\n"
+           << "  \"overlay_wm_x\": " << c.overlay_wm_x << ",\n"
+           << "  \"overlay_wm_y\": " << c.overlay_wm_y << ",\n"
+           << "  \"overlay_wm_scale\": " << c.overlay_wm_scale << ",\n"
            << "  \"main_custom_rect\": " << (c.main_custom_rect ? "true" : "false") << ",\n"
            << "  \"main_x\": " << c.main_x << ",\n"
            << "  \"main_y\": " << c.main_y << ",\n"

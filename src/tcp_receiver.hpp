@@ -27,6 +27,25 @@ public:
     static inline bool isLoopbackAddress(const std::string& ip) {
         return ip == "127.0.0.1" || ip == "::1" || ip == "localhost";
     }
+    static inline bool resolveStreamCodec(uint8_t flags, bool isCfg, const uint8_t* nalBuf, size_t plainLen, bool& ioIsHevc) {
+        if ((flags & 0x02) != 0) {
+            ioIsHevc = true;
+        } else if (isCfg && nalBuf && plainLen >= 5) {
+            size_t nalOff = (nalBuf[0] == 0 && nalBuf[1] == 0 && nalBuf[2] == 1) ? 3 : 4;
+            if (nalOff < plainLen) {
+                uint8_t b0 = nalBuf[nalOff];
+                uint8_t hevcType = (b0 >> 1) & 0x3F;
+                uint8_t avcType = b0 & 0x1F;
+                // HEVC config начинается с VPS(32)/SPS(33)/PPS(34); H.264 config начинается с SPS(7)/PPS(8)
+                if (hevcType == 32 || hevcType == 33 || hevcType == 34) {
+                    ioIsHevc = true;
+                } else if ((b0 & 0x80) == 0 && (avcType == 7 || avcType == 8)) {
+                    ioIsHevc = false;
+                }
+            }
+        }
+        return ioIsHevc;
+    }
     void stop();
     // Вторичный режим (для доп. телефонов): полностью изолирует поток от глобального аудио,
     // ориентации, FPS, термозащиты и состояния камеры основного телефона.
@@ -59,6 +78,7 @@ private:
     std::atomic<bool> m_isSecondary{ false };
     std::atomic<int>  m_localOrientation{ -1 };
     bool m_wsaInitialized{ false };
+    bool m_lastStreamIsHevc{ true };
     StreamCrypto m_crypto;
     std::vector<uint8_t> m_encBuf;
     std::vector<uint8_t> m_payloadBuf;

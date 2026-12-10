@@ -133,6 +133,36 @@
             border: 1px solid rgba(255, 255, 255, 0.1);
         }
 
+        .tab-slider-pill, .seg-slider-pill {
+            position: absolute;
+            top: 4px;
+            bottom: 4px;
+            left: 0;
+            border-radius: 0.5rem;
+            background: #27272a;
+            box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
+            transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), width 240ms cubic-bezier(0.22, 1, 0.36, 1);
+            pointer-events: none;
+            z-index: 0;
+        }
+        .seg-slider-pill {
+            border-radius: 0.65rem;
+        }
+        @keyframes tabSlideRight {
+            from { opacity: 0; transform: translateX(12px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        @keyframes tabSlideLeft {
+            from { opacity: 0; transform: translateX(-12px); }
+            to { opacity: 1; transform: translateX(0); }
+        }
+        .tab-slide-right { animation: tabSlideRight 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+        .tab-slide-left { animation: tabSlideLeft 220ms cubic-bezier(0.22, 1, 0.36, 1); }
+        @media (prefers-reduced-motion: reduce) {
+            .tab-slider-pill, .seg-slider-pill { transition-duration: 0.05s !important; }
+            .tab-slide-right, .tab-slide-left { animation: none !important; }
+        }
+
         .spring-tap {
             transition: transform 0.15s cubic-bezier(0.16, 1, 0.3, 1), background-color 0.15s ease;
         }
@@ -491,6 +521,18 @@
             </button>
         </div>
 
+        <!-- FRAME / SCENE POSITIONING (Always visible even with extra-cam only) -->
+        <button type="button" id="btnQuickSceneEdit" onclick="VcamCore.toggleSceneLock()" title="Перемещать и менять размер кадра на превью" aria-label="Управление рамкой кадра"
+            class="flex items-center justify-center w-12 h-12 rounded-full bg-white/5 hover:bg-white/10 text-zinc-300 transition-all duration-200 border border-transparent active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-rose-500">
+            <svg class="w-4 h-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 8V5a2 2 0 0 1 2-2h3"></path>
+                <path d="M16 3h3a2 2 0 0 1 2 2v3"></path>
+                <path d="M21 16v3a2 2 0 0 1-2 2h-3"></path>
+                <path d="M8 21H5a2 2 0 0 1-2-2v-3"></path>
+                <rect x="8" y="8" width="8" height="8" rx="1"></rect>
+            </svg>
+        </button>
+
         <div class="w-px h-6 bg-white/10 mx-1"></div>
         <button id="btnDisconnect" disabled title="Отключить" aria-label="Отключить трансляцию"
             class="flex items-center justify-center w-12 h-12 rounded-full bg-red-500/10 hover:bg-red-500/20 text-red-500 transition-colors disabled:opacity-30 disabled:grayscale focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-red-500">
@@ -528,21 +570,22 @@
         </div>
 
         <div class="p-4 shrink-0">
-            <div class="grid grid-cols-5 bg-black/50 p-1 rounded-xl border border-white/5 gap-0.5">
+            <div id="settingsTabBar" class="relative grid grid-cols-5 bg-black/50 p-1 rounded-xl border border-white/5 gap-0.5">
+                <div id="tabSlider" class="tab-slider-pill" aria-hidden="true"></div>
                 <button onclick="switchTab('camera')" id="tabBtnCamera"
-                    class="py-2 text-[10px] font-medium bg-zinc-800 text-white rounded-lg transition-colors shadow text-center truncate"
+                    class="relative z-[1] py-2 text-[10px] font-semibold text-white rounded-lg transition-colors text-center truncate"
                     data-i18n="tabCamera">Stream</button>
                 <button onclick="switchTab('studio')" id="tabBtnStudio"
-                    class="py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
+                    class="relative z-[1] py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
                     data-i18n="tabStudio">Studio</button>
                 <button onclick="switchTab('audio')" id="tabBtnAudio"
-                    class="py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
+                    class="relative z-[1] py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
                     data-i18n="tabAudio">Audio</button>
                 <button onclick="switchTab('settings')" id="tabBtnSettings"
-                    class="py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
+                    class="relative z-[1] py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate"
                     data-i18n="tabSettings">General</button>
                 <button onclick="switchTab('troll')" id="tabBtnTroll"
-                    class="py-2 text-[10px] font-medium text-zinc-500 hover:text-koko-red transition-colors rounded-lg text-center truncate"
+                    class="relative z-[1] py-2 text-[10px] font-medium text-zinc-500 hover:text-koko-red transition-colors rounded-lg text-center truncate"
                     data-i18n="tabTroll">FX</button>
             </div>
         </div>
@@ -694,17 +737,18 @@
                 <div class="bg-white/5 rounded-2xl p-2 border border-white/5 flex flex-col gap-2">
                     <span class="text-[11px] text-zinc-400 font-medium px-2"
                         data-i18n="aspectRatioTitle">Aspect Ratio</span>
-                    <div class="flex gap-2">
+                    <div id="aspectSegGroup" class="relative flex gap-1.5 bg-black/40 p-1 rounded-xl">
+                        <div id="aspectSlider" class="seg-slider-pill" aria-hidden="true"></div>
                         <button type="button" id="btnAspect916" onclick="setAspectRatio(0)"
-                            class="flex-1 flex justify-center items-center gap-1.5 py-2 bg-zinc-800 text-white rounded-xl text-xs font-medium transition-colors shadow">
+                            class="relative z-[1] flex-1 flex justify-center items-center gap-1.5 py-2 text-white rounded-xl text-xs font-medium transition-colors">
                             <span class="font-bold">9:16</span> <span class="text-[10px] text-zinc-400" data-i18n="aspect916Sub">Phone</span>
                         </button>
                         <button type="button" id="btnAspect43" onclick="setAspectRatio(1)"
-                            class="flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors">
+                            class="relative z-[1] flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors">
                             <span class="font-bold">4:3</span> <span class="text-[10px] text-zinc-400" data-i18n="aspect43Sub">Classic</span>
                         </button>
                         <button type="button" id="btnAspect169" onclick="setAspectRatio(2)"
-                            class="flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors">
+                            class="relative z-[1] flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors">
                             <span class="font-bold">16:9</span> <span class="text-[10px] text-zinc-400" data-i18n="aspect169Sub">Wide</span>
                         </button>
                     </div>
@@ -713,17 +757,17 @@
 
             <!-- ВКЛАДКА 2: STUDIO & AI -->
             <div id="tabStudio" class="hidden flex-col gap-4">
-                <!-- ЭФФЕКТЫ КАДРА И ВТОРАЯ КАМЕРА -->
+                <!-- РАЗМЫТИЕ ФОНА И ОВЕРЛЕИ -->
                 <div class="bg-zinc-900/90 rounded-2xl p-4 border border-white/10 shadow-2xl flex flex-col gap-3 backdrop-blur-md">
                     <div class="flex items-center justify-between pb-2 border-b border-white/10">
-                        <span class="text-xs font-semibold text-zinc-200">Эффекты кадра и вторая камера</span>
+                        <span class="text-xs font-semibold text-zinc-200">Размытие и оверлеи</span>
                         <span class="text-[10px] font-medium text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded-full border border-emerald-500/20">Без задержки</span>
                     </div>
 
                     <!-- Размытие фона по контуру человека -->
-                    <div class="flex flex-col gap-2">
+                    <div class="p-2.5 bg-black/40 rounded-xl border border-white/10 flex flex-col gap-2">
                         <div class="flex items-center justify-between">
-                            <span class="text-xs text-zinc-300 font-medium">Размытие фона</span>
+                            <span class="text-xs text-zinc-200 font-medium">Размытие фона</span>
                             <label class="inline-flex items-center cursor-pointer">
                                 <input type="checkbox" id="chkBgBlur" class="sr-only peer"
                                     onchange="VcamCore.updateBgBlur(this.checked, document.getElementById('rngBgBlur').value)">
@@ -738,64 +782,58 @@
                         </div>
                     </div>
 
-                    <!-- Заглушка «Скоро вернусь», рамка и водяной знак -->
-                    <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
-                        <div class="grid grid-cols-2 gap-2">
-                            <button type="button" id="btnOverlayBrb" data-active="0"
-                                onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('bg-rose-600',a==='1'); this.classList.toggle('text-white',a==='1'); VcamCore.updateOverlay({brb:a==='1'})"
-                                class="h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-zinc-200 transition-colors">
-                                Скоро вернусь
-                            </button>
-                            <button type="button" id="btnOverlayBorder" data-active="0"
-                                onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('bg-cyan-600',a==='1'); this.classList.toggle('text-white',a==='1'); VcamCore.updateOverlay({border:a==='1'})"
-                                class="h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-zinc-200 transition-colors">
-                                Рамка камеры
-                            </button>
-                        </div>
+                    <!-- Заглушка «Нет на месте» и водяной знак -->
+                    <div class="p-2.5 bg-black/40 rounded-xl border border-white/10 flex flex-col gap-2">
+                        <span class="text-[10px] text-zinc-400 font-medium uppercase tracking-wider">Оверлеи кадра</span>
+                        <button type="button" id="btnOverlayBrb" data-active="0"
+                            onclick="const a=this.dataset.active==='1'?'0':'1'; this.dataset.active=a; this.classList.toggle('bg-rose-600',a==='1'); this.classList.toggle('text-white',a==='1'); VcamCore.updateOverlay({brb:a==='1'}); showToast(a==='1'?'Нет на месте: ВКЛ':'Нет на месте: ВЫКЛ', a==='1'?'active':'info')"
+                            class="w-full h-8 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-semibold text-zinc-200 transition-colors">
+                            Нет на месте
+                        </button>
                         <div class="flex gap-1.5">
                             <input type="text" id="inpOverlayWatermark" maxlength="48" placeholder="Текст или водяной знак в кадре..."
-                                class="flex-1 h-8 px-2.5 rounded-xl bg-black/40 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500">
-                            <button type="button"
-                                onclick="VcamCore.updateOverlay({text: document.getElementById('inpOverlayWatermark').value})"
-                                class="h-8 px-3 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-semibold text-white transition-colors">
-                                ОК
+                                oninput="VcamCore.updateWatermarkToggleButtonUi()"
+                                onkeydown="if(event.key==='Enter') VcamCore.toggleWatermarkOverlay()"
+                                class="flex-1 h-8 px-2.5 rounded-xl bg-black/50 border border-white/10 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-rose-500 min-w-0">
+                            <button type="button" id="btnWatermarkToggle" data-active="0"
+                                onclick="VcamCore.toggleWatermarkOverlay()"
+                                class="h-8 px-3 rounded-xl bg-white/10 border border-transparent hover:bg-white/20 text-xs font-semibold text-white shrink-0 transition-colors">
+                                Вывести
                             </button>
                         </div>
                     </div>
+                </div>
 
-                    <!-- Дополнительные камеры (телефоны по Wi-Fi и камеры ПК — любое количество слоёв) -->
-                    <div class="pt-2 border-t border-white/10 flex flex-col gap-2">
-                        <div class="flex items-center justify-between gap-1.5">
-                            <span class="text-xs text-zinc-200 font-semibold">Дополнительные камеры</span>
-                            <div class="flex items-center gap-1">
-                                <button type="button" id="btnSceneLock" title="Заблокировать сцену (скрыть рамки на превью)"
-                                    onclick="VcamCore.toggleSceneLock()"
-                                    class="h-6 px-2 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 transition-colors">🔓 Сцена</button>
-                                <button type="button" title="Обновить список телефонов и камер ПК"
-                                    onclick="VcamCore.loadExtraCameraSources(document.getElementById('selExtraCamSource')); VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), false)"
-                                    class="h-6 px-2 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 transition-colors">↻</button>
-                            </div>
+                <!-- ДОПОЛНИТЕЛЬНЫЕ КАМЕРЫ (телефоны по Wi-Fi и камеры ПК — любое количество слоёв) -->
+                <div class="bg-zinc-900/90 rounded-2xl p-4 border border-white/10 shadow-2xl flex flex-col gap-3 backdrop-blur-md">
+                    <div class="flex items-center justify-between gap-2 pb-2 border-b border-white/10">
+                        <span class="text-xs text-zinc-200 font-semibold">Дополнительные камеры</span>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" id="btnSceneLock" title="Снять рамки управления камерами с превью"
+                                onclick="VcamCore.toggleSceneLock()"
+                                class="h-6 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-zinc-200 transition-colors">Снять</button>
+                            <button type="button" title="Обновить список телефонов и камер ПК"
+                                onclick="VcamCore.loadExtraCameraSources(document.getElementById('selExtraCamSource')); VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), false)"
+                                class="h-6 px-2 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] text-zinc-200 transition-colors">↻</button>
                         </div>
+                    </div>
+
+                    <div class="p-2.5 bg-black/40 rounded-xl border border-white/10 flex flex-col gap-2">
+                        <span class="text-[10px] text-zinc-400 font-medium">Источник из списка (камеры ПК / телефоны)</span>
                         <div class="flex items-center gap-1.5">
                             <select id="selExtraCamSource"
                                 onfocus="if(this.options.length<=1) VcamCore.loadExtraCameraSources(this)"
-                                class="flex-1 h-8 px-2 rounded-xl bg-black/40 border border-white/10 text-[11px] text-zinc-200 min-w-0">
+                                class="flex-1 h-8 px-2 rounded-xl bg-black/50 border border-white/10 text-[11px] text-zinc-200 min-w-0">
                                 <option value="">Выберите телефон или камеру ПК...</option>
                             </select>
                             <button type="button"
                                 onclick="VcamCore.addExtraCameraFromUi(document.getElementById('selExtraCamSource'), document.getElementById('extraCamerasList'), false)"
                                 class="h-8 px-3 rounded-xl bg-emerald-600/80 hover:bg-emerald-500 text-xs font-semibold text-white shrink-0 transition-colors">+ Добавить</button>
                         </div>
-                        <div class="flex items-center gap-1.5">
-                            <input type="text" id="inpExtraPhoneIp" placeholder="Или IP доп. телефона (напр. 192.168.1.192)"
-                                class="flex-1 h-7 px-2.5 rounded-lg bg-black/40 border border-white/10 text-[11px] text-zinc-200 placeholder-zinc-500 min-w-0">
-                            <button type="button" title="Подключить дополнительный телефон по IP"
-                                onclick="VcamCore.addExtraPhoneByIp(document.getElementById('inpExtraPhoneIp'), document.getElementById('extraCamerasList'), false)"
-                                class="h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-white shrink-0 transition-colors">+ IP</button>
-                        </div>
-                        <div id="extraCamerasList" class="flex flex-col gap-1.5">
-                            <div class="text-[11px] text-zinc-500 text-center py-1.5">Дополнительные камеры не добавлены</div>
-                        </div>
+                    </div>
+
+                    <div id="extraCamerasList" class="flex flex-col gap-1.5">
+                        <div class="text-[11px] text-zinc-500 text-center py-1.5">Дополнительные камеры не добавлены</div>
                     </div>
                 </div>
 
@@ -870,42 +908,42 @@
                         </div>
                     </div>
 
-                    <!-- Cinematic 3D LUT Presets Shelf (DesignBookmark Shelf Pattern) -->
+                    <!-- Cinematic 3D LUT Presets Grid (all visible at once) -->
                     <div class="flex flex-col gap-2">
                         <div class="flex items-center justify-between">
                             <span class="text-xs font-semibold text-zinc-200" data-i18n="lutPresetTitle">3D LUT Film Profiles</span>
                             <span class="text-[10px] text-zinc-400 font-mono">256-LUT SIMD</span>
                         </div>
-                        <div class="flex gap-2 overflow-x-auto pb-1.5 custom-scrollbar text-xs">
+                        <div class="grid grid-cols-2 gap-1.5 text-xs">
                             <button type="button" onclick="setOpticsLut(0)" id="lutBtn0"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-rose-500/20 text-white border border-rose-500/60 font-bold transition-all shadow-md shadow-rose-950/40 flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-zinc-300 ring-2 ring-white/20"></span>
-                                <span>Natural</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-rose-500/20 text-white border border-rose-500/60 font-bold transition-all shadow-md shadow-rose-950/40 flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-zinc-300 ring-2 ring-white/20 shrink-0"></span>
+                                <span class="truncate">Natural</span>
                             </button>
                             <button type="button" onclick="setOpticsLut(1)" id="lutBtn1"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-teal-400 to-amber-500"></span>
-                                <span>Teal & Orange</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-teal-400 to-amber-500 shrink-0"></span>
+                                <span class="truncate">Teal & Orange</span>
                             </button>
                             <button type="button" onclick="setOpticsLut(2)" id="lutBtn2"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
-                                <span>Warm Cinema</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-amber-400 shrink-0"></span>
+                                <span class="truncate">Warm Cinema</span>
                             </button>
                             <button type="button" onclick="setOpticsLut(3)" id="lutBtn3"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-white"></span>
-                                <span>Noir B&W</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-white shrink-0"></span>
+                                <span class="truncate">Noir B&W</span>
                             </button>
                             <button type="button" onclick="setOpticsLut(4)" id="lutBtn4"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-cyan-400 to-fuchsia-500"></span>
-                                <span>Cyber Neon</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-gradient-to-r from-cyan-400 to-fuchsia-500 shrink-0"></span>
+                                <span class="truncate">Cyber Neon</span>
                             </button>
                             <button type="button" onclick="setOpticsLut(5)" id="lutBtn5"
-                                class="shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap">
-                                <span class="w-2.5 h-2.5 rounded-full bg-sky-400"></span>
-                                <span>Clean Studio</span>
+                                class="w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0">
+                                <span class="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0"></span>
+                                <span class="truncate">Clean Studio</span>
                             </button>
                         </div>
                     </div>
@@ -1303,6 +1341,7 @@
                         class="bg-black/50 text-xs text-white px-3 py-1.5 rounded-lg border border-white/10 outline-none cursor-pointer">
                         <option value="index2.html" selected>Motion Glass</option>
                         <option value="index3.html">Classic Aqua</option>
+                        <option value="index4.html">Atelier Daylight</option>
                     </select>
                 </div>
 
@@ -1404,7 +1443,7 @@
 
                     <div class="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
                         <div class="flex flex-col">
-                            <span class="text-zinc-400">Версия: <span id="appCurrentVersionBadge" class="text-white font-mono font-semibold">v3.3.0</span></span>
+                            <span class="text-zinc-400">Версия: <span id="appCurrentVersionBadge" class="text-white font-mono font-semibold">v3.5.0</span></span>
                             <span id="updateCheckStatusText" class="text-[11px] text-zinc-500 mt-0.5">Обновления проверяются автоматически</span>
                         </div>
                         <button type="button" id="btnManualCheckUpdate" onclick="manualCheckUpdate()"
@@ -1434,7 +1473,7 @@
                     </div>
                     <div class="pt-2 border-t border-white/5 flex items-center justify-between text-xs">
                         <span class="text-zinc-400" data-i18n="win11VcamTitle">Драйвер виртуальной камеры</span>
-                        <span id="win11VcamStatusBadge" class="text-[11px] font-mono text-zinc-300 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10">DirectShow</span>
+                        <span id="win11VcamStatusBadge" class="text-[11px] font-mono text-zinc-300 bg-white/5 px-2 py-0.5 rounded-lg border border-white/10">Активен</span>
                     </div>
                 </div>
 
@@ -1927,6 +1966,35 @@
             delay: 300
         });
 
+        function syncSlidingPill(container, pill, activeBtn, animate) {
+            if (!container || !pill || !activeBtn) return;
+            const prevTrans = pill.style.transition;
+            if (!animate) pill.style.transition = 'none';
+            const left = activeBtn.offsetLeft;
+            const width = activeBtn.offsetWidth;
+            if (width > 0) {
+                pill.style.width = width + 'px';
+                pill.style.transform = `translateX(${left}px)`;
+            }
+            if (!animate) {
+                void pill.offsetWidth;
+                pill.style.transition = prevTrans;
+            }
+        }
+
+        function syncDarkSliders(animate) {
+            const tabBar = document.getElementById('settingsTabBar');
+            const tabPill = document.getElementById('tabSlider');
+            const activeTabBtn = document.getElementById('tabBtn' + currentTabId.charAt(0).toUpperCase() + currentTabId.slice(1));
+            syncSlidingPill(tabBar, tabPill, activeTabBtn, animate);
+
+            const aspGroup = document.getElementById('aspectSegGroup');
+            const aspPill = document.getElementById('aspectSlider');
+            const aspIds = ['btnAspect916', 'btnAspect43', 'btnAspect169'];
+            const activeAspBtn = document.getElementById(aspIds[currentAspectRatioMode] || 'btnAspect916');
+            syncSlidingPill(aspGroup, aspPill, activeAspBtn, animate);
+        }
+
         function toggleSettingsModal() {
             isSettingsOpen = !isSettingsOpen;
             const drawer = document.getElementById('settingsDrawer');
@@ -1936,6 +2004,7 @@
                 overlay.classList.remove('hidden');
                 safeAnime({ targets: overlay, opacity: [0, 1], duration: 300, easing: 'easeOutSine' });
                 safeAnime({ targets: drawer, translateX: ['100%', '0%'], duration: 500, easing: 'easeOutExpo' });
+                requestAnimationFrame(() => syncDarkSliders(false));
             } else {
                 safeAnime({ targets: drawer, translateX: ['0%', '100%'], duration: 400, easing: 'easeInQuad' });
                 safeAnime({
@@ -1945,29 +2014,56 @@
             }
         }
 
+        const TAB_ORDER = ['camera', 'studio', 'audio', 'settings', 'troll'];
+        let currentTabId = 'camera';
+
         function switchTab(tabId) {
-            const tabs = ['camera', 'studio', 'audio', 'settings', 'troll'];
-            tabs.forEach(t => {
-                const el = document.getElementById('tab' + t.charAt(0).toUpperCase() + t.slice(1));
-                const btn = document.getElementById('tabBtn' + t.charAt(0).toUpperCase() + t.slice(1));
+            const prevIdx = TAB_ORDER.indexOf(currentTabId);
+            const nextIdx = TAB_ORDER.indexOf(tabId);
+            const dirClass = nextIdx >= prevIdx ? 'tab-slide-right' : 'tab-slide-left';
+            const changed = tabId !== currentTabId;
+            currentTabId = tabId;
+
+            TAB_ORDER.forEach(t => {
+                const cap = t.charAt(0).toUpperCase() + t.slice(1);
+                const el = document.getElementById('tab' + cap);
+                const btn = document.getElementById('tabBtn' + cap);
                 if (t === tabId) {
-                    if (el) { el.classList.remove('hidden'); el.classList.add('flex'); }
-                    if (btn) btn.className = "py-2 text-[10px] font-medium bg-zinc-800 text-white rounded-lg transition-colors shadow text-center truncate";
+                    if (el) {
+                        el.classList.remove('hidden', 'tab-slide-right', 'tab-slide-left');
+                        el.classList.add('flex');
+                        if (changed) {
+                            void el.offsetWidth;
+                            el.classList.add(dirClass);
+                        }
+                    }
+                    if (btn) btn.className = "relative z-[1] py-2 text-[10px] font-semibold text-white rounded-lg transition-colors text-center truncate";
                 } else {
-                    if (el) { el.classList.add('hidden'); el.classList.remove('flex'); }
-                    if (btn) btn.className = "py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate";
+                    if (el) { el.classList.add('hidden'); el.classList.remove('flex', 'tab-slide-right', 'tab-slide-left'); }
+                    if (btn) btn.className = "relative z-[1] py-2 text-[10px] font-medium text-zinc-500 hover:text-zinc-300 transition-colors rounded-lg text-center truncate";
                 }
             });
+            syncSlidingPill(
+                document.getElementById('settingsTabBar'),
+                document.getElementById('tabSlider'),
+                document.getElementById('tabBtn' + tabId.charAt(0).toUpperCase() + tabId.slice(1)),
+                true
+            );
+            syncSlidingPill(
+                document.getElementById('aspectSegGroup'),
+                document.getElementById('aspectSlider'),
+                document.getElementById(['btnAspect916', 'btnAspect43', 'btnAspect169'][currentAspectRatioMode] || 'btnAspect916'),
+                false
+            );
+            if (tabId === 'studio') {
+                VcamCore.loadExtraCameraSources(document.getElementById('selExtraCamSource'));
+                VcamCore.refreshExtraCameras(document.getElementById('extraCamerasList'), false);
+            }
             if (tabId === 'audio') {
                 refreshDevicesList();
                 loadAudioDevices();
-            loadAudioOutputDevices();
                 loadAudioOutputDevices();
             }
-            safeAnime({
-                targets: '#tab' + tabId.charAt(0).toUpperCase() + tabId.slice(1),
-                opacity: [0, 1], translateY: [10, 0], duration: 400, easing: 'easeOutQuad'
-            });
         }
 
         function toggleDropdown(id) {
@@ -2046,6 +2142,7 @@
         const previewNotice = document.getElementById('previewNotice');
 
         let activeConnectionMode = 'none';
+        let isCanvasActive = false;
         let savedConnectionMode = 'wifi';
         let streamReconnectTimeout = null;
 
@@ -2106,6 +2203,7 @@
                 const res = await fetch('http://127.0.0.1:8000/api/telemetry');
                 const t = await res.json();
                 if (t) {
+                    isCanvasActive = !!(t.streaming || t.canvas_active);
                     VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
                 }
                 if (t && t.streaming) {
@@ -2159,7 +2257,7 @@
                     if (activeConnectionMode !== 'none') {
                         setConnected(false, null, !!(t && t.canvas_active));
                     }
-                    // Автономный показ превью (доп. камеры / «Скоро вернусь») без блокировки кнопки подключения
+                    // Автономный показ превью (доп. камеры / «Нет на месте») без блокировки кнопки подключения
                     if (t && t.canvas_active) {
                         if (videoStream && videoStream.classList.contains('hidden')) {
                             videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
@@ -2167,6 +2265,7 @@
                             videoStream.style.opacity = '1';
                         }
                         if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
+                        VcamCore.syncInteractivePreviewOverlay();
                     } else if (activeConnectionMode === 'none') {
                         if (videoStream && !videoStream.classList.contains('hidden')) {
                             videoStream.classList.add('hidden');
@@ -2188,6 +2287,7 @@
                 const res = await fetch('http://127.0.0.1:8000/api/telemetry');
                 const t = await res.json();
                 if (t) {
+                    isCanvasActive = !!(t.streaming || t.canvas_active);
                     VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
                 }
                 if (t && t.streaming) {
@@ -2206,6 +2306,7 @@
                         videoStream.style.opacity = '1';
                     }
                     if (videoPlaceholder) videoPlaceholder.classList.add('hidden');
+                    VcamCore.syncInteractivePreviewOverlay();
                 }
             } catch (_) {}
         };
@@ -2373,7 +2474,7 @@
         }
 
         function handleStreamError() {
-            if (activeConnectionMode !== 'none') {
+            if (activeConnectionMode !== 'none' || isCanvasActive) {
                 clearTimeout(streamReconnectTimeout);
                 streamReconnectTimeout = setTimeout(() => {
                     if (videoStream) videoStream.src = "http://127.0.0.1:8000/stream?t=" + Date.now();
@@ -2743,12 +2844,19 @@
             const b43 = document.getElementById('btnAspect43');
             const b169 = document.getElementById('btnAspect169');
             if (!b916 || !b43 || !b169) return;
-            const activeClass = "flex-1 flex justify-center items-center gap-1.5 py-2 bg-zinc-800 text-white rounded-xl text-xs font-medium transition-colors shadow";
-            const inactiveClass = "flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors";
+            const activeClass = "relative z-[1] flex-1 flex justify-center items-center gap-1.5 py-2 text-white rounded-xl text-xs font-medium transition-colors";
+            const inactiveClass = "relative z-[1] flex-1 flex justify-center items-center gap-1.5 py-2 text-zinc-500 rounded-xl text-xs font-medium transition-colors";
             b916.className = (currentAspectRatioMode === 0) ? activeClass : inactiveClass;
             b43.className = (currentAspectRatioMode === 1) ? activeClass : inactiveClass;
             b169.className = (currentAspectRatioMode === 2) ? activeClass : inactiveClass;
+            syncSlidingPill(
+                document.getElementById('aspectSegGroup'),
+                document.getElementById('aspectSlider'),
+                document.getElementById(['btnAspect916', 'btnAspect43', 'btnAspect169'][currentAspectRatioMode] || 'btnAspect916'),
+                true
+            );
         }
+        window.addEventListener('resize', () => { syncDarkSliders(false); });
 
         function setAspectRatio(mode, save = true) {
             currentAspectRatioMode = parseInt(mode) || 0;
@@ -3077,8 +3185,8 @@
 
         function setOpticsLut(presetIdx) {
             currentLutPreset = presetIdx;
-            const activeCls = "shrink-0 py-2 px-3 rounded-xl bg-rose-500/20 text-white border border-rose-500/60 font-bold transition-all shadow-md shadow-rose-950/40 flex items-center gap-2 spring-tap";
-            const inactiveCls = "shrink-0 py-2 px-3 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap";
+            const activeCls = "w-full py-2 px-2.5 rounded-xl bg-rose-500/20 text-white border border-rose-500/60 font-bold transition-all shadow-md shadow-rose-950/40 flex items-center gap-2 spring-tap min-w-0";
+            const inactiveCls = "w-full py-2 px-2.5 rounded-xl bg-black/40 hover:bg-white/10 text-zinc-300 hover:text-white border border-white/10 font-medium transition-all flex items-center gap-2 spring-tap min-w-0";
             for (let i = 0; i <= 5; ++i) {
                 const btn = document.getElementById('lutBtn' + i);
                 if (!btn) continue;
@@ -3392,6 +3500,8 @@
         }
 
         function resetStudioOptics() {
+            clearTimeout(opticsDebounceTimer);
+            VcamCore.postApi('/api/phone/zoom?ratio=1.0');
             fetch('http://127.0.0.1:8000/api/optics/reset', { method: 'POST' }).catch(() => { });
             if (document.getElementById('opticsZoom')) document.getElementById('opticsZoom').value = "1.0";
             if (document.getElementById('opticsBright')) document.getElementById('opticsBright').value = "0";
@@ -4005,6 +4115,7 @@
                 let tRes = await fetch('http://127.0.0.1:8000/api/telemetry');
                 let t = await tRes.json();
                 if (t) {
+                    isCanvasActive = !!(t.streaming || t.canvas_active);
                     VcamCore.updateWin11VcamBadge(t.win11_vcam_supported, t.win11_vcam_active, currentLang);
                 }
                 if (t && t.streaming) {
@@ -4220,9 +4331,9 @@
         }
 
         async function resetAllSettingsToDefault() {
-            const dict = translations[currentLang];
-            const confirmMsg = dict.resetConfirm || "Reset all settings to factory defaults?";
-            if (!confirm(confirmMsg)) return;
+            const dict = translations[currentLang] || {};
+            clearTimeout(opticsDebounceTimer);
+            if (window.VcamCore) VcamCore.postApi('/api/phone/zoom?ratio=1.0');
 
             try {
                 await fetch('http://127.0.0.1:8000/api/reset_config', { method: 'POST' });
@@ -4275,7 +4386,7 @@
                             if (icon) icon.setAttribute('href', '#icon-save');
                         }, 2000);
                     }
-                } catch (e) { alert(translations[currentLang].errServer); }
+                } catch (e) { showToast((translations[currentLang] && translations[currentLang].errServer) || 'Ошибка сервера', 'mute'); }
             });
         }
 

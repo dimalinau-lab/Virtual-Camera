@@ -63,6 +63,12 @@ EBWebView/
 VirtualCamNative/
 *.WebView2/
 
+# --- Local Signing Secrets ---
+.signing/
+*.jks
+*.keystore
+signing.properties
+
 # --- Heavy Installers & Archives ---
 redist/VC_redist.x64.exe
 *.zip
@@ -100,6 +106,7 @@ RELEASE_NOTES_*.md
 # --- Design Drafts & Showcases ---
 docs/images/logo_v*
 docs/images/logos_showcase.png
+src/web/concepts/
 *.apk
 
 # --- Documentation Diagrams ---

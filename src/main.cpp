@@ -252,12 +252,11 @@ inline void transformPortraitDirect(
     const int64_t stepX_fp = ((int64_t)inW << 16) / targetH;
     const int64_t stepY_fp = ((int64_t)inH << 16) / targetW;
 
-    bool invertY = (streamOrientation == 270) ? !isFront : isFront;
+    (void)isFront;
+    bool invertY = (streamOrientation == 270);
     if (flip180) invertY = !invertY;
 
-    bool invertX = (streamOrientation == 270)
-        ? (isFront ? !mirror : mirror)
-        : (isFront ? mirror : !mirror);
+    bool invertX = (streamOrientation == 270) ? mirror : !mirror;
     if (flip180) invertX = !invertX;
 
     #pragma omp parallel for schedule(static)
@@ -366,123 +365,135 @@ inline void applyTrollEffects(uint32_t* canvas, int w, int h, bool cctvOnly = fa
         }
     }
     } // end if (!cctvOnly)
+}
 
-    // 5. CCTV / 90s Camcorder OSD Overlay
-    if (g_trollCctv.load()) {
-        static auto cctvStart = std::chrono::steady_clock::now();
-        auto now = std::chrono::steady_clock::now();
-        int msElapsed = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now - cctvStart).count());
-        bool recDotBlink = ((msElapsed / 500) % 2 == 0);
+// 5. CCTV / 90s Camcorder OSD Overlay (NV12-native, совместим с D3D11 zero-copy без падения в CPU)
+inline void applyCctvOverlayNv12(uint8_t* nv12, int w, int h) {
+    if (!nv12 || w < 64 || h < 64) return;
 
-        // A) CRT/VHS Scanlines (dim every 3rd line)
-        for (int y = 0; y < h; y += 3) {
-            uint32_t* row = canvas + y * w;
-            for (int x = 0; x < w; ++x) {
-                uint32_t p = row[x];
-                row[x] = (p & 0xFF000000) | (((p & 0x00FEFEFE) >> 1) + ((p & 0x00FCFCFC) >> 2));
-            }
+    uint8_t* yPlane = nv12;
+    uint8_t* uvPlane = nv12 + static_cast<size_t>(w) * h;
+
+    static const auto cctvStart = std::chrono::steady_clock::now();
+    auto now = std::chrono::steady_clock::now();
+    int msElapsed = static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(now - cctvStart).count());
+    bool recDotBlink = ((msElapsed / 500) % 2 == 0);
+
+    // A) CRT/VHS Scanlines (затемняем каждую 3-ю строку яркости к уровню чёрного 16)
+    for (int y = 0; y < h; y += 3) {
+        uint8_t* row = yPlane + static_cast<size_t>(y) * w;
+        for (int x = 0; x < w; ++x) {
+            int luma = static_cast<int>(row[x]);
+            row[x] = static_cast<uint8_t>(16 + ((std::max)(0, luma - 16) * 3) / 4);
         }
+    }
 
-        // B) Blinking Red REC Dot at (50, 45)
-        if (recDotBlink && h > 80 && w > 200) {
-            for (int dy = -7; dy <= 7; ++dy) {
-                for (int dx = -7; dx <= 7; ++dx) {
-                    if (dx * dx + dy * dy <= 49) {
-                        canvas[(45 + dy) * w + (50 + dx)] = 0xFFFF2222;
-                    }
+    auto putNv12Pixel = [&](int cx, int cy, uint8_t yVal, uint8_t uVal, uint8_t vVal) {
+        if (cx < 0 || cx >= w || cy < 0 || cy >= h) return;
+        yPlane[static_cast<size_t>(cy) * w + cx] = yVal;
+        int uvX = cx & ~1;
+        if (uvX + 1 < w) {
+            size_t uvIdx = static_cast<size_t>(cy / 2) * w + uvX;
+            uvPlane[uvIdx] = uVal;
+            uvPlane[uvIdx + 1] = vVal;
+        }
+    };
+
+    // B) Blinking Red REC Dot at (50, 45)
+    if (recDotBlink && h > 80 && w > 200) {
+        for (int dy = -7; dy <= 7; ++dy) {
+            for (int dx = -7; dx <= 7; ++dx) {
+                if (dx * dx + dy * dy <= 49) {
+                    putNv12Pixel(50 + dx, 45 + dy, 93, 91, 236);
                 }
             }
         }
+    }
 
-        // C) 5x7 Bitmap Font for Retro Camcorder OSD
-        auto getChar5x7Rows = [](char c) -> const uint8_t* {
-            static const uint8_t space[7] = {0,0,0,0,0,0,0};
-            static const uint8_t d0[7] = {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
-            static const uint8_t d1[7] = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
-            static const uint8_t d2[7] = {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F};
-            static const uint8_t d3[7] = {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E};
-            static const uint8_t d4[7] = {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
-            static const uint8_t d5[7] = {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E};
-            static const uint8_t d6[7] = {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E};
-            static const uint8_t d7[7] = {0x1F,0x01,0x02,0x04,0x08,0x08,0x08};
-            static const uint8_t d8[7] = {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
-            static const uint8_t d9[7] = {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C};
-            static const uint8_t colon[7] = {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00};
-            static const uint8_t rA[7] = {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
-            static const uint8_t rB[7] = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
-            static const uint8_t rC[7] = {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
-            static const uint8_t rE[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
-            static const uint8_t rL[7] = {0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
-            static const uint8_t rP[7] = {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
-            static const uint8_t rR[7] = {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
-            static const uint8_t rT[7] = {0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
-            static const uint8_t rY[7] = {0x11,0x11,0x0A,0x04,0x04,0x04,0x04};
+    // C) 5x7 Bitmap Font for Retro Camcorder OSD
+    auto getChar5x7Rows = [](char c) -> const uint8_t* {
+        static const uint8_t space[7] = {0,0,0,0,0,0,0};
+        static const uint8_t d0[7] = {0x0E,0x11,0x13,0x15,0x19,0x11,0x0E};
+        static const uint8_t d1[7] = {0x04,0x0C,0x04,0x04,0x04,0x04,0x0E};
+        static const uint8_t d2[7] = {0x0E,0x11,0x01,0x06,0x08,0x10,0x1F};
+        static const uint8_t d3[7] = {0x1F,0x02,0x04,0x02,0x01,0x11,0x0E};
+        static const uint8_t d4[7] = {0x02,0x06,0x0A,0x12,0x1F,0x02,0x02};
+        static const uint8_t d5[7] = {0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E};
+        static const uint8_t d6[7] = {0x06,0x08,0x10,0x1E,0x11,0x11,0x0E};
+        static const uint8_t d7[7] = {0x1F,0x01,0x02,0x04,0x08,0x08,0x08};
+        static const uint8_t d8[7] = {0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E};
+        static const uint8_t d9[7] = {0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C};
+        static const uint8_t colon[7] = {0x00,0x0C,0x0C,0x00,0x0C,0x0C,0x00};
+        static const uint8_t rA[7] = {0x0E,0x11,0x11,0x1F,0x11,0x11,0x11};
+        static const uint8_t rB[7] = {0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E};
+        static const uint8_t rC[7] = {0x0E,0x11,0x10,0x10,0x10,0x11,0x0E};
+        static const uint8_t rE[7] = {0x1F,0x10,0x10,0x1E,0x10,0x10,0x1F};
+        static const uint8_t rL[7] = {0x10,0x10,0x10,0x10,0x10,0x10,0x1F};
+        static const uint8_t rP[7] = {0x1E,0x11,0x11,0x1E,0x10,0x10,0x10};
+        static const uint8_t rR[7] = {0x1E,0x11,0x11,0x1E,0x14,0x12,0x11};
+        static const uint8_t rT[7] = {0x1F,0x04,0x04,0x04,0x04,0x04,0x04};
+        static const uint8_t rY[7] = {0x11,0x11,0x0A,0x04,0x04,0x04,0x04};
 
-            switch (c) {
-                case '0': return d0;
-                case '1': return d1;
-                case '2': return d2;
-                case '3': return d3;
-                case '4': return d4;
-                case '5': return d5;
-                case '6': return d6;
-                case '7': return d7;
-                case '8': return d8;
-                case '9': return d9;
-                case ':': return colon;
-                case 'A': return rA;
-                case 'B': return rB;
-                case 'C': return rC;
-                case 'E': return rE;
-                case 'L': return rL;
-                case 'P': return rP;
-                case 'R': return rR;
-                case 'T': return rT;
-                case 'Y': return rY;
-                default:  return space;
-            }
-        };
+        switch (c) {
+            case '0': return d0;
+            case '1': return d1;
+            case '2': return d2;
+            case '3': return d3;
+            case '4': return d4;
+            case '5': return d5;
+            case '6': return d6;
+            case '7': return d7;
+            case '8': return d8;
+            case '9': return d9;
+            case ':': return colon;
+            case 'A': return rA;
+            case 'B': return rB;
+            case 'C': return rC;
+            case 'E': return rE;
+            case 'L': return rL;
+            case 'P': return rP;
+            case 'R': return rR;
+            case 'T': return rT;
+            case 'Y': return rY;
+            default:  return space;
+        }
+    };
 
-        auto drawChar5x7 = [&](char c, int px, int py, uint32_t color) {
-            const uint8_t* rows = getChar5x7Rows(c);
-            const int scale = 2;
-            for (int r = 0; r < 7; ++r) {
-                uint8_t bits = rows[r];
-                for (int col = 0; col < 5; ++col) {
-                    if (bits & (0x10 >> col)) {
-                        for (int sy = 0; sy < scale; ++sy) {
-                            for (int sx = 0; sx < scale; ++sx) {
-                                int cx = px + col * scale + sx;
-                                int cy = py + r * scale + sy;
-                                if (cx >= 0 && cx < w && cy >= 0 && cy < h) {
-                                    canvas[cy * w + cx] = color;
-                                }
-                            }
+    auto drawChar5x7 = [&](char c, int px, int py, uint8_t yVal, uint8_t uVal, uint8_t vVal) {
+        const uint8_t* rows = getChar5x7Rows(c);
+        const int scale = 2;
+        for (int r = 0; r < 7; ++r) {
+            uint8_t bits = rows[r];
+            for (int col = 0; col < 5; ++col) {
+                if (bits & (0x10 >> col)) {
+                    for (int sy = 0; sy < scale; ++sy) {
+                        for (int sx = 0; sx < scale; ++sx) {
+                            putNv12Pixel(px + col * scale + sx, py + r * scale + sy, yVal, uVal, vVal);
                         }
                     }
                 }
             }
-        };
+        }
+    };
 
-        auto drawString = [&](const std::string& str, int sx, int sy, uint32_t col) {
-            int curX = sx;
-            for (char ch : str) {
-                drawChar5x7(ch, curX, sy, col);
-                curX += 13;
-            }
-        };
+    auto drawString = [&](const std::string& str, int sx, int sy, uint8_t yVal, uint8_t uVal, uint8_t vVal) {
+        int curX = sx;
+        for (char ch : str) {
+            drawChar5x7(ch, curX, sy, yVal, uVal, vVal);
+            curX += 13;
+        }
+    };
 
-        drawString("REC", 68, 38, 0xFFFFFFFF);
+    drawString("REC", 68, 38, 235, 128, 128);
 
-        int totalSec = msElapsed / 1000;
-        int hours = (totalSec / 3600) % 24;
-        int mins = (totalSec / 60) % 60;
-        int secs = totalSec % 60;
-        char timeBuf[32];
-        snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d:%02d", hours, mins, secs);
-        drawString(timeBuf, 50, h - 55, 0xFFE0E0E0);
-        drawString("BAT", w - 110, 38, 0xFF55FF55);
-    }
+    int totalSec = msElapsed / 1000;
+    int hours = (totalSec / 3600) % 24;
+    int mins = (totalSec / 60) % 60;
+    int secs = totalSec % 60;
+    char timeBuf[32];
+    snprintf(timeBuf, sizeof(timeBuf), "%02d:%02d:%02d", hours, mins, secs);
+    drawString(timeBuf, 50, h - 55, 215, 128, 128);
+    drawString("BAT", w - 110, 38, 196, 69, 48);
 }
 
 static inline uint8_t getH265NalType(const uint8_t* data, int size) {
@@ -623,6 +634,9 @@ void videoStreamWorker() {
             auto& ov = FrameOverlayPipCompositor::instance();
             if (ov.isBrbMode() || ov.isBorderEnabled() || ov.isPipEnabled() || ov.hasActiveLayers() || (hasMainVideo && ov.hasMainTransform()) || !ov.getWatermarkText().empty()) {
                 ov.applyNv12(mutFrame, canvasW, canvasH, hasMainVideo);
+            }
+            if (hasMainVideo && g_trollCctv.load(std::memory_order_relaxed)) {
+                applyCctvOverlayNv12(mutFrame, canvasW, canvasH);
             }
         }
         // Zero-Latency DirectShow VCam emitter: мгновенная передача кадра в shared memory (< 0.1 ms)
@@ -1259,7 +1273,7 @@ void videoStreamWorker() {
             bool isLandscape = g_isLandscapeMode.load();
             int curOrient = g_streamOrientation.load();
 
-            bool hasD3D11 = D3D11OpticsPipeline::instance().isReady() && !g_trollCctv.load();
+            bool hasD3D11 = D3D11OpticsPipeline::instance().isReady();
             // Единый аппаратный GPU-конвейер D3D11 для всех ориентаций: устраняет переключение конвейеров, микро-лаги и фризы
             bool canFastMemcpy = (!hasD3D11 && isLandscape && curOrient == 0 && !g_flip180.load() && !g_mirrorEnabled.load() &&
                                   !hasActiveTrollFx && !hasActiveOptics &&
@@ -1433,7 +1447,7 @@ void videoStreamWorker() {
                     bool usedD3D11 = false;
                     bool didSynth = false;
                     D3D11ShaderParams gpuParams{};
-                    if (D3D11OpticsPipeline::instance().isReady() && !g_trollCctv.load()) {
+                    if (D3D11OpticsPipeline::instance().isReady()) {
                         gpuParams.brightness = StudioOptics::instance().getBrightness() / 100.0f;
                         gpuParams.contrast = StudioOptics::instance().getContrast() / 100.0f;
                         gpuParams.saturation = StudioOptics::instance().getSaturation() / 100.0f;
@@ -1595,7 +1609,7 @@ void videoStreamWorker() {
                         }
                         if (!srcYPtr || !srcUvPtr) return;
 
-                        if (D3D11OpticsPipeline::instance().isReady() && !g_trollCctv.load()) {
+                        if (D3D11OpticsPipeline::instance().isReady()) {
                             usedD3D11 = D3D11OpticsPipeline::instance().processNv12ToNv12WithSynth(
                                 srcYPtr, srcStrideY,
                                 srcUvPtr, srcStrideUv,
@@ -1609,7 +1623,7 @@ void videoStreamWorker() {
                         }
                     }
 
-                    if (!usedD3D11 && hasPrevNv12 && D3D11OpticsPipeline::instance().isReady() && !g_trollCctv.load()) {
+                    if (!usedD3D11 && hasPrevNv12 && D3D11OpticsPipeline::instance().isReady()) {
                         // Zero-Stall: мгновенно сохраняем 60 FPS на предыдущем кадре без CPU-блокировок
                         usedD3D11 = true;
                         didSynth = false;
@@ -1657,7 +1671,7 @@ void videoStreamWorker() {
                                     memset(row + offsetX + targetW, 0, (canvasW - offsetX - targetW) * sizeof(uint32_t));
                                 }
                             }
-                            if (g_flip180.load()) {
+                            if (g_flip180.load() != (curOrient == 180)) {
                                 for (int y = 0; y < canvasH / 2; ++y) {
                                     uint32_t* rowTop = canvasBgra.data() + y * canvasW;
                                     uint32_t* rowBottom = canvasBgra.data() + (canvasH - 1 - y) * canvasW;
@@ -1885,7 +1899,8 @@ int main(int argc, char* argv[]) {
     AppConfig cfg = ConfigManager::instance().get();
 
     g_app.setConsoleVisible(cfg.show_console);
-    std::wstring targetSkinFile = (cfg.ui_skin == "index3.html") ? L"index3.html" : L"index2.html";
+    std::wstring targetSkinFile = (cfg.ui_skin == "index2.html") ? L"index2.html"
+                                 : ((cfg.ui_skin == "index3.html") ? L"index3.html" : L"index4.html");
 
     bool startMinimized = false;
     for (int i = 1; i < argc; ++i) {

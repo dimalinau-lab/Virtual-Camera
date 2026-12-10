@@ -4,7 +4,7 @@
 #include <vector>
 #include <sstream>
 
-#define VIRTUALCAM_VERSION "3.3.0"
+#define VIRTUALCAM_VERSION "3.5.0"
 #define VIRTUALCAM_GITHUB_OWNER "dimalinau-lab"
 #define VIRTUALCAM_GITHUB_REPO "Virtual-Camera"
 
